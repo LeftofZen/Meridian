@@ -28,6 +28,7 @@ enum class VoxelMaterialId : std::uint8_t {
     Sand = 4,
     Snow = 5,
     Forest = 6,
+    Water = 7,
 };
 
 inline constexpr std::uint32_t kWorldChunkResolution = 32;

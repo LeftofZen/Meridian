@@ -67,6 +67,11 @@ private:
     struct alignas(16) GpuAtmosphereParameters {
         std::array<float, 4> planetAndScaleHeights{};
         std::array<float, 4> coefficients{};
+        std::array<float, 4> waterParameters{};
+        std::array<float, 4> waterAbsorption{};
+        std::array<float, 4> waterReflectionTint{};
+        std::array<float, 4> waterTransmissionTint{};
+        std::array<float, 4> waterLightingParameters{};
         std::array<float, 4> betaRayleigh{};
         std::array<float, 4> betaMie{};
         std::array<float, 4> betaOzone{};

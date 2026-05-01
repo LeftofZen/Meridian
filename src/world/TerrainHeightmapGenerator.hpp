@@ -30,8 +30,8 @@ struct TerrainHeightmapSettings {
     std::uint32_t octaveCount{8};
     std::uint32_t heightOctaveCount{8};
     std::uint32_t worldSeed{1337};
-    float minWorldHeight{-48.0F};
-    float maxWorldHeight{512.0F};
+    float minWorldHeight{-128.0F};
+    float maxWorldHeight{196.0F};
     float baseFrequency{0.001F};
     float heightFrequency{3.0F};
     float heightAmplitude{0.125F};

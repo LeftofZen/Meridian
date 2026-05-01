@@ -3,6 +3,8 @@
 #include "renderer/IRenderFeature.hpp"
 #include "renderer/RenderStateStore.hpp"
 
+#include <functional>
+
 namespace Meridian {
 
 class VulkanContext;
@@ -16,6 +18,11 @@ public:
     void setRenderStateStore(RenderStateStore& renderStateStore) noexcept
     {
         m_renderStateStore = &renderStateStore;
+    }
+
+    void setRemoveVoxelCallback(std::function<void(std::array<int, 3>)> removeVoxel)
+    {
+        m_removeVoxel = std::move(removeVoxel);
     }
 
     bool init(VulkanContext& context) override;
@@ -34,7 +41,16 @@ private:
         float startAxisParameter{0.0F};
     };
 
+    struct LookedAtVoxelState {
+        bool valid{false};
+        ChunkCoord coord{};
+        VoxelMaterialId material{VoxelMaterialId::Air};
+    };
+
     void drawChunkWireframeOverlay();
+    void updateLookedAtVoxelState();
+    void drawCenterReticle();
+    void drawLookedAtVoxelOverlay();
     void drawLightGizmoOverlay();
     void clearActiveLightDrag() noexcept;
     [[nodiscard]] float residentChunkBlend() const noexcept;
@@ -44,6 +60,8 @@ private:
     RenderStateSnapshot m_renderStateSnapshot;
     bool m_chunkWireframeEnabled{false};
     LightGizmoDragState m_activeLightDrag;
+    LookedAtVoxelState m_lookedAtVoxel;
+    std::function<void(std::array<int, 3>)> m_removeVoxel;
 };
 
 } // namespace Meridian

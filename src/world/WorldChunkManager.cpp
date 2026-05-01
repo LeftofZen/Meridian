@@ -56,12 +56,17 @@ namespace {
         return "snow";
     case VoxelMaterialId::Forest:
         return "forest";
+    case VoxelMaterialId::Water:
+        return "water";
     case VoxelMaterialId::Air:
         return "air";
     default:
         return "unknown";
     }
 }
+
+constexpr float kSeaLevelHeight = 0.0F;
+constexpr float kMaxWatershedDepthMeters = 6.0F;
 
 struct TerrainMaterialSample {
     float heightNormalized{0.0F};
@@ -149,6 +154,18 @@ struct TerrainMaterialSample {
     return sample;
 }
 
+[[nodiscard]] float waterSurfaceHeight(
+    float surfaceHeight,
+    const TerrainMaterialSample& materialSample) noexcept
+{
+    const float valleyMask = saturate((-materialSample.ridgeSigned - 0.35F) / 0.65F);
+    const float basinMask = saturate((-materialSample.erosionSigned + 0.20F) / 0.80F);
+    const float wetlandBias = materialSample.treeAmount;
+    const float watershedStrength = valleyMask * basinMask;
+    const float watershedDepth = watershedStrength * (2.0F + wetlandBias * 4.0F);
+    return std::max(kSeaLevelHeight, surfaceHeight + std::min(watershedDepth, kMaxWatershedDepthMeters));
+}
+
 [[nodiscard]] VoxelMaterialId chooseSurfaceMaterial(const TerrainMaterialSample& sample) noexcept
 {
     if (sample.isSnow) {
@@ -210,7 +227,7 @@ struct TerrainMaterialSample {
 
 [[nodiscard]] VoxelMaterialId representativeSurfaceMaterial(const WorldChunkStorage& chunk) noexcept
 {
-    std::array<std::size_t, 7> counts{};
+    std::array<std::size_t, 8> counts{};
     const std::uint32_t resolution = chunk.voxelResolution();
     const auto& voxels = chunk.voxels();
 
@@ -272,6 +289,8 @@ void logResidentChunk(const WorldChunkStorage& chunk, std::size_t residentCount,
     const auto addFloat = [&signature](float value) {
         signature = hashCombine(signature, static_cast<std::uint64_t>(std::bit_cast<std::uint32_t>(value)));
     };
+
+    addInteger(2ULL);
 
     addInteger(settings.tileResolution);
     addInteger(settings.octaveCount);
@@ -420,6 +439,12 @@ std::vector<WorldChunkRenderData> WorldChunkManager::buildRenderData() const
     return m_snapshot.renderData;
 }
 
+std::vector<WorldChunkDebugData> WorldChunkManager::buildChunkDebugData() const
+{
+    std::scoped_lock lock(m_snapshotMutex);
+    return m_snapshot.chunkDebugData;
+}
+
 void WorldChunkManager::cacheResidentChunkRenderData(const WorldChunkStorage& chunkStorage)
 {
     m_renderChunkData.insert_or_assign(chunkStorage.key(), createRenderData(chunkStorage));
@@ -498,6 +523,20 @@ void WorldChunkManager::setChunkGenerationDistanceChunksWorker(float generationD
     m_generationDistanceChunks = std::clamp(generationDistanceChunks, 1.0F, 32.0F);
 }
 
+void WorldChunkManager::requestRemoveVoxel(std::array<int, 3> voxelCoord)
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingVoxelRemovals.push_back(voxelCoord);
+        m_updateRequested = true;
+    }
+    m_commandCondition.notify_one();
+}
+
 void WorldChunkManager::workerMain(std::promise<bool> initResult)
 {
     tracy::SetThreadName("Chunk Manager Worker");
@@ -518,6 +557,7 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
         bool rebuildRequested = false;
         bool hasPendingStreamingCamera = false;
         bool hasPendingGenerationDistance = false;
+        std::vector<std::array<int, 3>> pendingVoxelRemovals;
         CameraRenderState pendingStreamingCameraState{};
         float pendingGenerationDistanceChunks = kDefaultGenerationDistanceChunks;
 
@@ -530,7 +570,8 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
                     m_updateRequested ||
                     m_rebuildRequested ||
                     m_hasPendingStreamingCamera ||
-                    m_hasPendingGenerationDistance;
+                    m_hasPendingGenerationDistance ||
+                    !m_pendingVoxelRemovals.empty();
             });
 
             stopRequested = m_stopWorker;
@@ -548,6 +589,8 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
                 pendingGenerationDistanceChunks = m_pendingGenerationDistanceChunks;
                 m_hasPendingGenerationDistance = false;
             }
+            pendingVoxelRemovals = std::move(m_pendingVoxelRemovals);
+            m_pendingVoxelRemovals.clear();
         }
 
         if (hasPendingGenerationDistance) {
@@ -558,6 +601,9 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
         }
         if (rebuildRequested) {
             rebuildActiveTerrainWorker();
+        }
+        for (const std::array<int, 3>& voxelCoord : pendingVoxelRemovals) {
+            removeVoxelWorker(voxelCoord);
         }
         if (updateRequested || !m_inFlightJobs.empty()) {
             updateWorker();
@@ -594,14 +640,90 @@ void WorldChunkManager::updateWorker()
     collectCompletedJobs();
 }
 
+void WorldChunkManager::refreshInFlightChunkStatuses() noexcept
+{
+    for (const ChunkJob& job : m_inFlightJobs) {
+        if (!job.status) {
+            continue;
+        }
+
+        const auto chunkIt = m_chunkRecords.find(job.key);
+        if (chunkIt == m_chunkRecords.end()) {
+            continue;
+        }
+
+        if (chunkIt->second.status == ChunkStatus::Resident ||
+            chunkIt->second.status == ChunkStatus::DeferredGeneration) {
+            continue;
+        }
+
+        chunkIt->second.status = job.status->load(std::memory_order_relaxed);
+    }
+}
+
 void WorldChunkManager::publishSnapshot()
 {
+    refreshInFlightChunkStatuses();
+
     Snapshot snapshot{
         .residentChunkCount = m_residentChunks.size(),
         .inFlightChunkCount = m_inFlightJobs.size(),
         .pendingChunkCount = m_pendingRequests.size(),
         .renderRevision = m_renderRevision,
     };
+
+    snapshot.chunkDebugData.reserve(m_chunkRecords.size());
+    for (const auto& [key, record] : m_chunkRecords) {
+        (void)key;
+
+        switch (record.status) {
+        case ChunkStatus::Requested:
+            snapshot.chunkDebugData.push_back(WorldChunkDebugData{
+                .coord = record.coord,
+                .state = WorldChunkDebugState::Requested,
+            });
+            break;
+        case ChunkStatus::LoadingFromDatabase:
+            snapshot.chunkDebugData.push_back(WorldChunkDebugData{
+                .coord = record.coord,
+                .state = WorldChunkDebugState::LoadingFromDatabase,
+            });
+            break;
+        case ChunkStatus::Generating:
+            snapshot.chunkDebugData.push_back(WorldChunkDebugData{
+                .coord = record.coord,
+                .state = WorldChunkDebugState::Generating,
+            });
+            break;
+        case ChunkStatus::Resident:
+            {
+                const WorldChunkStorage* residentChunk = m_residentChunks.find(record.key);
+                const bool hasRenderableContent =
+                    residentChunk != nullptr && residentChunk->solidVoxelCount() > 0;
+                snapshot.chunkDebugData.push_back(WorldChunkDebugData{
+                    .coord = record.coord,
+                    .state = WorldChunkDebugState::Resident,
+                    .hasRenderableContent = hasRenderableContent,
+                });
+            }
+            break;
+        case ChunkStatus::DeferredGeneration:
+            break;
+        }
+    }
+
+    std::sort(
+        snapshot.chunkDebugData.begin(),
+        snapshot.chunkDebugData.end(),
+        [](const WorldChunkDebugData& left, const WorldChunkDebugData& right) {
+            if (left.coord.y != right.coord.y) {
+                return left.coord.y < right.coord.y;
+            }
+            if (left.coord.z != right.coord.z) {
+                return left.coord.z < right.coord.z;
+            }
+            return left.coord.x < right.coord.x;
+        });
 
     bool rebuildRenderData = true;
     {
@@ -705,18 +827,7 @@ bool WorldChunkManager::shouldRequestChunk(ChunkCoord coord) const noexcept
 
 bool WorldChunkManager::shouldGenerateChunk(ChunkCoord coord) const noexcept
 {
-    if (!shouldRequestChunk(coord)) {
-        return false;
-    }
-
-    if (!m_hasStreamingCamera) {
-        return true;
-    }
-
-    return m_chunkGenerationVisibility.canGenerateChunk(
-        coord,
-        m_streamingCameraState,
-        m_solidOccluderKeys);
+    return shouldRequestChunk(coord);
 }
 
 void WorldChunkManager::persistResidentChunks()
@@ -847,6 +958,60 @@ void WorldChunkManager::rebuildActiveTerrainWorker()
     MRD_INFO("World chunk manager rebuilding active terrain");
 }
 
+void WorldChunkManager::removeVoxelWorker(std::array<int, 3> voxelCoord)
+{
+    ZoneScopedN("WorldChunkManager::removeVoxelWorker");
+
+    const ChunkCoord chunkCoord{
+        .x = worldToChunkCoord(static_cast<float>(voxelCoord[0]) + 0.5F),
+        .y = worldToChunkCoord(static_cast<float>(voxelCoord[1]) + 0.5F),
+        .z = worldToChunkCoord(static_cast<float>(voxelCoord[2]) + 0.5F),
+    };
+    const ChunkKey chunkKey = makeChunkKey(chunkCoord);
+    WorldChunkStorage* residentChunk = m_residentChunks.find(chunkKey);
+    if (residentChunk == nullptr) {
+        return;
+    }
+
+    const int localX = voxelCoord[0] - chunkCoord.x * kWorldChunkSize;
+    const int localY = voxelCoord[1] - chunkCoord.y * kWorldChunkSize;
+    const int localZ = voxelCoord[2] - chunkCoord.z * kWorldChunkSize;
+    const int resolution = static_cast<int>(residentChunk->voxelResolution());
+    if (localX < 0 || localY < 0 || localZ < 0 ||
+        localX >= resolution || localY >= resolution || localZ >= resolution) {
+        return;
+    }
+
+    std::vector<VoxelSample> voxels = residentChunk->voxels();
+    const std::size_t voxelIndex =
+        static_cast<std::size_t>(localX) +
+        static_cast<std::size_t>(localY) * residentChunk->voxelResolution() +
+        static_cast<std::size_t>(localZ) * residentChunk->voxelResolution() * residentChunk->voxelResolution();
+    VoxelSample& voxel = voxels[voxelIndex];
+    if (voxel.density <= 0.0F || voxel.materialId == static_cast<std::uint8_t>(VoxelMaterialId::Air)) {
+        return;
+    }
+
+    voxel.density = 0.0F;
+    voxel.materialId = static_cast<std::uint8_t>(VoxelMaterialId::Air);
+    SparseVoxelOctree octree = SparseVoxelOctree::build(voxels, residentChunk->voxelResolution());
+    WorldChunkStorage updatedChunk(
+        residentChunk->coord(),
+        residentChunk->key(),
+        residentChunk->voxelResolution(),
+        std::move(voxels),
+        std::move(octree));
+    m_residentChunks.upsert(std::move(updatedChunk));
+
+    if (WorldChunkStorage* updatedResidentChunk = m_residentChunks.find(chunkKey);
+        updatedResidentChunk != nullptr) {
+        cacheResidentChunkRenderData(*updatedResidentChunk);
+        persistResidentChunk(*updatedResidentChunk);
+    }
+
+    ++m_renderRevision;
+}
+
 void WorldChunkManager::dispatchChunkJobs()
 {
     ZoneScopedN("WorldChunkManager::dispatchChunkJobs");
@@ -868,16 +1033,20 @@ void WorldChunkManager::dispatchChunkJobs()
         const TerrainHeightmapSettings heightmapSettings =
             m_heightmapGenerator != nullptr ? m_heightmapGenerator->settings() : TerrainHeightmapSettings{};
         const std::uint64_t settingsSignature = terrainSettingsSignature(heightmapSettings);
-        chunkIt->second.status = ChunkStatus::Generating;
         const bool allowGeneration = shouldGenerateChunk(coord);
+        const auto jobStatus = std::make_shared<std::atomic<ChunkStatus>>(
+            m_chunkDatabase != nullptr ? ChunkStatus::LoadingFromDatabase : ChunkStatus::Generating);
+        chunkIt->second.status = jobStatus->load(std::memory_order_relaxed);
 
         m_inFlightJobs.push_back(ChunkJob{
             .coord = coord,
             .key = key,
+            .status = jobStatus,
             .future = m_tasks.async([
                 coord,
                 key,
                 allowGeneration,
+                jobStatus,
                 heightmapGenerator = m_heightmapGenerator,
                 heightmapSettings,
                 settingsSignature,
@@ -903,6 +1072,8 @@ void WorldChunkManager::dispatchChunkJobs()
                 if (!allowGeneration) {
                     return std::optional<ChunkJobResult>{};
                 }
+
+                jobStatus->store(ChunkStatus::Generating, std::memory_order_relaxed);
 
                 std::shared_ptr<const TerrainHeightmapTile> heightmapTile;
                 if (heightmapGenerator != nullptr) {
@@ -1044,34 +1215,39 @@ std::vector<VoxelSample> WorldChunkManager::generateHeightmapChunkVoxels(
                 normalizedX,
                 normalizedZ,
                 0.0F);
-            const float surfaceHeight =
-                settings.minWorldHeight + grayscale * settings.heightRange();
             const TerrainMaterialSample materialSample = sampleTerrainMaterial(
-                surfaceHeight,
+                settings.minWorldHeight + grayscale * settings.heightRange(),
                 ridgeMap,
                 erosion,
                 treeCoverage,
                 settings);
+            const float surfaceHeight =
+                settings.minWorldHeight + grayscale * settings.heightRange();
+            const float waterHeight = waterSurfaceHeight(surfaceHeight, materialSample);
             const VoxelMaterialId surfaceMaterial = chooseSurfaceMaterial(materialSample);
 
             for (std::uint32_t localY = 0; localY < kWorldChunkResolution; ++localY) {
                 const float voxelCenterY = static_cast<float>(chunkBaseY + static_cast<int>(localY)) + 0.5F;
-                if (voxelCenterY > surfaceHeight) {
-                    continue;
-                }
-
                 const std::size_t voxelIndex =
                     static_cast<std::size_t>(localX) +
                     static_cast<std::size_t>(localY) * kWorldChunkResolution +
                     static_cast<std::size_t>(localZ) * kWorldChunkResolution * kWorldChunkResolution;
                 VoxelSample& voxel = voxels[voxelIndex];
-                voxel.density = 1.0F;
-                const float surfaceDepth = surfaceHeight - voxelCenterY;
-                const VoxelMaterialId material = chooseSubsurfaceMaterial(
-                    materialSample,
-                    surfaceMaterial,
-                    surfaceDepth);
-                voxel.materialId = static_cast<std::uint8_t>(material);
+                if (voxelCenterY <= surfaceHeight) {
+                    voxel.density = 1.0F;
+                    const float surfaceDepth = surfaceHeight - voxelCenterY;
+                    const VoxelMaterialId material = chooseSubsurfaceMaterial(
+                        materialSample,
+                        surfaceMaterial,
+                        surfaceDepth);
+                    voxel.materialId = static_cast<std::uint8_t>(material);
+                    continue;
+                }
+
+                if (voxelCenterY <= waterHeight) {
+                    voxel.density = 1.0F;
+                    voxel.materialId = static_cast<std::uint8_t>(VoxelMaterialId::Water);
+                }
             }
         }
     }

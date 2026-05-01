@@ -8,6 +8,19 @@
 
 namespace Meridian {
 
+enum class WorldChunkDebugState : std::uint8_t {
+    Requested = 0,
+    LoadingFromDatabase = 1,
+    Generating = 2,
+    Resident = 3,
+};
+
+struct WorldChunkDebugData {
+    ChunkCoord coord;
+    WorldChunkDebugState state{WorldChunkDebugState::Requested};
+    bool hasRenderableContent{false};
+};
+
 struct WorldChunkRenderData {
     ChunkCoord coord;
     std::uint32_t voxelResolution{0};

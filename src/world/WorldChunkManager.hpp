@@ -7,6 +7,8 @@
 #include "world/WorldRenderData.hpp"
 #include "world/WorldSpatialHashGrid.hpp"
 
+#include <atomic>
+#include <array>
 #include <cstddef>
 #include <condition_variable>
 #include <cstdint>
@@ -43,15 +45,18 @@ public:
     [[nodiscard]] std::size_t getInFlightChunkCount() const noexcept;
     [[nodiscard]] std::size_t getPendingChunkCount() const noexcept;
     [[nodiscard]] std::uint64_t renderRevision() const noexcept;
+    [[nodiscard]] std::vector<WorldChunkDebugData> buildChunkDebugData() const;
     [[nodiscard]] std::vector<WorldChunkRenderData> buildRenderData() const;
 
     void setStreamingCamera(const CameraRenderState& cameraState) noexcept;
     void setChunkGenerationDistanceChunks(float generationDistanceChunks) noexcept;
     void rebuildActiveTerrain();
+    void requestRemoveVoxel(std::array<int, 3> voxelCoord);
 
 private:
     enum class ChunkStatus {
         Requested,
+        LoadingFromDatabase,
         Generating,
         DeferredGeneration,
         Resident,
@@ -71,6 +76,7 @@ private:
     struct ChunkJob {
         ChunkCoord coord;
         ChunkKey key{0};
+        std::shared_ptr<std::atomic<ChunkStatus>> status;
         std::future<std::optional<ChunkJobResult>> future;
     };
 
@@ -79,6 +85,7 @@ private:
         std::size_t inFlightChunkCount{0};
         std::size_t pendingChunkCount{0};
         std::uint64_t renderRevision{0};
+        std::vector<WorldChunkDebugData> chunkDebugData;
         std::vector<WorldChunkRenderData> renderData;
     };
 
@@ -87,6 +94,7 @@ private:
     void setStreamingCameraWorker(const CameraRenderState& cameraState) noexcept;
     void setChunkGenerationDistanceChunksWorker(float generationDistanceChunks) noexcept;
     void rebuildActiveTerrainWorker();
+    void removeVoxelWorker(std::array<int, 3> voxelCoord);
     void publishSnapshot();
 
     void queueChunksAroundFocus();
@@ -94,6 +102,7 @@ private:
     void dispatchChunkJobs();
     void collectCompletedJobs();
     void drainInFlightJobs();
+    void refreshInFlightChunkStatuses() noexcept;
     void pruneChunksOutsideRetention();
     void persistResidentChunks();
     void persistResidentChunk(const WorldChunkStorage& chunkStorage);
@@ -132,6 +141,7 @@ private:
     std::thread m_workerThread;
     CameraRenderState m_pendingStreamingCameraState{};
     float m_pendingGenerationDistanceChunks{kDefaultGenerationDistanceChunks};
+    std::vector<std::array<int, 3>> m_pendingVoxelRemovals;
     bool m_stopWorker{false};
     bool m_updateRequested{false};
     bool m_rebuildRequested{false};

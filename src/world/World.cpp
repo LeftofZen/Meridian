@@ -137,6 +137,12 @@ std::vector<WorldChunkRenderData> World::buildRenderData() const
     return m_snapshot.renderData;
 }
 
+std::vector<WorldChunkDebugData> World::buildChunkDebugData() const
+{
+    std::scoped_lock lock(m_snapshotMutex);
+    return m_snapshot.chunkDebugData;
+}
+
 void World::setStreamingCamera(const CameraRenderState& cameraState) noexcept
 {
     if (!m_initialised) {
@@ -189,6 +195,19 @@ void World::requestTerrainSettings(TerrainHeightmapSettings settings)
     m_commandCondition.notify_one();
 }
 
+void World::requestRemoveVoxel(std::array<int, 3> voxelCoord)
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingVoxelRemovals.push_back(voxelCoord);
+    }
+    m_commandCondition.notify_one();
+}
+
 void World::workerMain(std::promise<void> readySignal)
 {
     tracy::SetThreadName("World API Worker");
@@ -201,6 +220,7 @@ void World::workerMain(std::promise<void> readySignal)
         std::optional<TerrainHeightmapSettings> pendingTerrainSettings;
         std::optional<CameraRenderState> pendingStreamingCamera;
         std::optional<float> pendingGenerationDistanceChunks;
+        std::vector<std::array<int, 3>> pendingVoxelRemovals;
 
         {
             std::unique_lock lock(m_commandMutex);
@@ -209,7 +229,8 @@ void World::workerMain(std::promise<void> readySignal)
                     m_tickRequested ||
                     m_pendingTerrainSettings.has_value() ||
                     m_pendingStreamingCamera.has_value() ||
-                    m_pendingGenerationDistanceChunks.has_value();
+                    m_pendingGenerationDistanceChunks.has_value() ||
+                    !m_pendingVoxelRemovals.empty();
             });
 
             stopWorker = m_stopWorker;
@@ -221,6 +242,8 @@ void World::workerMain(std::promise<void> readySignal)
             m_pendingStreamingCamera.reset();
             pendingGenerationDistanceChunks = m_pendingGenerationDistanceChunks;
             m_pendingGenerationDistanceChunks.reset();
+            pendingVoxelRemovals = std::move(m_pendingVoxelRemovals);
+            m_pendingVoxelRemovals.clear();
         }
 
         if (pendingGenerationDistanceChunks.has_value() && m_chunkManager) {
@@ -235,6 +258,11 @@ void World::workerMain(std::promise<void> readySignal)
             }
             if (m_chunkManager) {
                 m_chunkManager->rebuildActiveTerrain();
+            }
+        }
+        if (m_chunkManager) {
+            for (const std::array<int, 3>& voxelCoord : pendingVoxelRemovals) {
+                m_chunkManager->requestRemoveVoxel(voxelCoord);
             }
         }
         if ((tickRequested || pendingTerrainSettings.has_value()) && m_chunkManager) {
@@ -257,6 +285,7 @@ void World::publishSnapshot()
         snapshot.inFlightChunkCount = m_chunkManager->getInFlightChunkCount();
         snapshot.pendingChunkCount = m_chunkManager->getPendingChunkCount();
         snapshot.renderRevision = m_chunkManager->renderRevision();
+        snapshot.chunkDebugData = m_chunkManager->buildChunkDebugData();
         snapshot.renderData = m_chunkManager->buildRenderData();
     }
     if (m_heightmapGenerator) {

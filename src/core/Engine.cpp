@@ -325,6 +325,11 @@ bool Engine::init()
         return m_world ? m_world->terrainHeightmapTiles() :
                          std::vector<std::shared_ptr<const TerrainHeightmapTile>>{};
     });
+    m_worldSceneRenderer->setRemoveVoxelCallback([this](std::array<int, 3> voxelCoord) {
+        if (m_world) {
+            m_world->requestRemoveVoxel(voxelCoord);
+        }
+    });
     MRD_INFO("[OK] World");
 
     MRD_INFO("=== All systems operational ===");
@@ -391,12 +396,14 @@ void Engine::run()
         m_renderStateStore.updateUpdateTiming(frameDeltaMilliseconds, frameCpuMilliseconds);
         if (m_world) {
             const std::uint64_t worldRenderRevision = m_world->getRenderRevision();
+            std::vector<WorldChunkDebugData> chunkDebugData = m_world->buildChunkDebugData();
             if (worldRenderRevision != m_cachedWorldRenderRevision) {
                 m_renderStateStore.updateWorldStats(
                     m_world->getResidentChunkCount(),
                     m_world->getInFlightChunkCount(),
                     m_world->getPendingChunkCount(),
                     worldRenderRevision,
+                    std::move(chunkDebugData),
                     m_world->buildRenderData());
                 m_cachedWorldRenderRevision = worldRenderRevision;
             } else {
@@ -404,7 +411,8 @@ void Engine::run()
                     m_world->getResidentChunkCount(),
                     m_world->getInFlightChunkCount(),
                     m_world->getPendingChunkCount(),
-                    worldRenderRevision);
+                    worldRenderRevision,
+                    std::move(chunkDebugData));
             }
         }
         FrameMarkNamed("Update");

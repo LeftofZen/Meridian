@@ -7,6 +7,7 @@
 #include "world/WorldChunkManager.hpp"
 
 #include <condition_variable>
+#include <array>
 #include <cstddef>
 #include <future>
 #include <memory>
@@ -40,11 +41,13 @@ public:
     [[nodiscard]] std::size_t getInFlightChunkCount() const noexcept;
     [[nodiscard]] std::size_t getPendingChunkCount() const noexcept;
     [[nodiscard]] std::uint64_t getRenderRevision() const noexcept;
+    [[nodiscard]] std::vector<WorldChunkDebugData> buildChunkDebugData() const;
     [[nodiscard]] std::vector<WorldChunkRenderData> buildRenderData() const;
 
     [[nodiscard]] TerrainHeightmapSettings terrainSettings() const;
     [[nodiscard]] std::vector<std::shared_ptr<const TerrainHeightmapTile>> terrainHeightmapTiles() const;
     void requestTerrainSettings(TerrainHeightmapSettings settings);
+    void requestRemoveVoxel(std::array<int, 3> voxelCoord);
     void setStreamingCamera(const CameraRenderState& cameraState) noexcept;
     void setChunkGenerationDistanceChunks(float generationDistanceChunks) noexcept;
 
@@ -56,6 +59,7 @@ private:
         std::uint64_t renderRevision{0};
         TerrainHeightmapSettings terrainSettings{};
         std::vector<std::shared_ptr<const TerrainHeightmapTile>> terrainHeightmapTiles;
+        std::vector<WorldChunkDebugData> chunkDebugData;
         std::vector<WorldChunkRenderData> renderData;
     };
 
@@ -75,6 +79,7 @@ private:
     std::optional<TerrainHeightmapSettings> m_pendingTerrainSettings;
     std::optional<CameraRenderState> m_pendingStreamingCamera;
     std::optional<float> m_pendingGenerationDistanceChunks;
+    std::vector<std::array<int, 3>> m_pendingVoxelRemovals;
     bool m_tickRequested{false};
     bool m_stopWorker{false};
 };
