@@ -108,6 +108,7 @@ struct Hit {
     vec3 normal;
     vec3 albedo;
     uint materialId;
+    bool lodApproximation;
 };
 
 uint hash(uint state)
@@ -335,6 +336,10 @@ vec3 interfaceTransmissionOffset(Hit hit, vec3 rayDirection)
 
 uint transmittedMaterialAtInterface(Hit hit, vec3 rayDirection)
 {
+    if (hit.lodApproximation) {
+        return hit.materialId;
+    }
+
     return sampleSceneMaterial(hit.position + interfaceTransmissionOffset(hit, rayDirection));
 }
 
@@ -980,6 +985,7 @@ bool traverseChunkOctree(Ray ray, GpuChunk chunk, float tMin, float tMax, out Hi
 {
     hit.found = false;
     hit.t = 1e30;
+    hit.lodApproximation = false;
 
     if (chunk.octreeData.y == 0u) {
         return false;
@@ -1056,6 +1062,7 @@ bool traverseChunkOctree(Ray ray, GpuChunk chunk, float tMin, float tMax, out Hi
             hit.albedo = isLeaf
                 ? materialAlbedo(materialId)
                 : approximateNodeAlbedo(nodeIndex, chunk.octreeData.x);
+            hit.lodApproximation = stopAtCurrentNode;
             return true;
         }
 
@@ -1240,6 +1247,7 @@ bool traceWaterMedium(Ray ray, float maxDistance, out Hit hit, out uint transmit
 {
     hit.found = false;
     hit.t = maxDistance;
+    hit.lodApproximation = false;
     transmittedMaterial = kMaterialAir;
 
     if (!hasSceneChunks()) {
@@ -1294,6 +1302,7 @@ bool traceWaterMedium(Ray ray, float maxDistance, out Hit hit, out uint transmit
         hit.normal = boundaryNormal;
         hit.materialId = transmittedMaterial;
         hit.albedo = materialAlbedo(transmittedMaterial);
+        hit.lodApproximation = false;
         return true;
     }
 
