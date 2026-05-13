@@ -234,6 +234,22 @@ void World::requestRemoveVoxel(std::array<int, 3> voxelCoord)
     m_commandCondition.notify_one();
 }
 
+void World::requestPlaceVoxel(std::array<int, 3> voxelCoord, VoxelMaterialId material)
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingVoxelPlacements.push_back(WorldChunkManager::VoxelEditRequest{
+            .voxelCoord = voxelCoord,
+            .material = material,
+        });
+    }
+    m_commandCondition.notify_one();
+}
+
 void World::workerMain(std::promise<void> readySignal)
 {
     tracy::SetThreadName("World API Worker");
@@ -248,6 +264,7 @@ void World::workerMain(std::promise<void> readySignal)
         std::optional<int> pendingFixedChunkGridSize;
         std::optional<CameraRenderState> pendingStreamingCamera;
         std::optional<float> pendingGenerationDistanceChunks;
+        std::vector<WorldChunkManager::VoxelEditRequest> pendingVoxelPlacements;
         std::vector<std::array<int, 3>> pendingVoxelRemovals;
 
         {
@@ -260,6 +277,7 @@ void World::workerMain(std::promise<void> readySignal)
                     m_pendingFixedChunkGridSize.has_value() ||
                     m_pendingStreamingCamera.has_value() ||
                     m_pendingGenerationDistanceChunks.has_value() ||
+                        !m_pendingVoxelPlacements.empty() ||
                     !m_pendingVoxelRemovals.empty();
             });
 
@@ -276,6 +294,8 @@ void World::workerMain(std::promise<void> readySignal)
             m_pendingStreamingCamera.reset();
             pendingGenerationDistanceChunks = m_pendingGenerationDistanceChunks;
             m_pendingGenerationDistanceChunks.reset();
+            pendingVoxelPlacements = std::move(m_pendingVoxelPlacements);
+            m_pendingVoxelPlacements.clear();
             pendingVoxelRemovals = std::move(m_pendingVoxelRemovals);
             m_pendingVoxelRemovals.clear();
         }
@@ -301,6 +321,9 @@ void World::workerMain(std::promise<void> readySignal)
             }
         }
         if (m_chunkManager) {
+            for (const WorldChunkManager::VoxelEditRequest& placement : pendingVoxelPlacements) {
+                m_chunkManager->requestPlaceVoxel(placement.voxelCoord, placement.material);
+            }
             for (const std::array<int, 3>& voxelCoord : pendingVoxelRemovals) {
                 m_chunkManager->requestRemoveVoxel(voxelCoord);
             }

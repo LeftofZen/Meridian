@@ -373,7 +373,8 @@ void storeVec3(std::array<float, 3>& target, Vec3 value) noexcept
     const Ray3& ray,
     float maxDistance,
     ChunkCoord& outVoxel,
-    VoxelMaterialId& outMaterial) noexcept
+    VoxelMaterialId& outMaterial,
+    ChunkCoord* outPlacementVoxel) noexcept
 {
     if (length(ray.direction) <= 0.0001F) {
         return false;
@@ -394,8 +395,13 @@ void storeVec3(std::array<float, 3>& target, Vec3 value) noexcept
         material.has_value()) {
         outVoxel = voxel;
         outMaterial = *material;
+        if (outPlacementVoxel != nullptr) {
+            *outPlacementVoxel = voxel;
+        }
         return true;
     }
+
+    ChunkCoord previousVoxel = voxel;
 
     const int stepX = (ray.direction.x > 0.0F) ? 1 : (ray.direction.x < 0.0F ? -1 : 0);
     const int stepY = (ray.direction.y > 0.0F) ? 1 : (ray.direction.y < 0.0F ? -1 : 0);
@@ -428,6 +434,7 @@ void storeVec3(std::array<float, 3>& target, Vec3 value) noexcept
 
     float traveled = 0.0F;
     while (traveled <= maxDistance) {
+        previousVoxel = voxel;
         if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
             traveled = tMaxX;
             voxel.x += stepX;
@@ -456,6 +463,9 @@ void storeVec3(std::array<float, 3>& target, Vec3 value) noexcept
             material.has_value()) {
             outVoxel = voxel;
             outMaterial = *material;
+            if (outPlacementVoxel != nullptr) {
+                *outPlacementVoxel = previousVoxel;
+            }
             return true;
         }
     }
@@ -746,15 +756,23 @@ void WorldSceneRenderer::handleEvent(const SDL_Event& event)
     }
 
     if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
-        event.button.button == SDL_BUTTON_MIDDLE &&
         m_lookedAtVoxel.valid &&
-        m_removeVoxel &&
         !ImGui::GetIO().WantCaptureMouse) {
-        m_removeVoxel({
-            m_lookedAtVoxel.coord.x,
-            m_lookedAtVoxel.coord.y,
-            m_lookedAtVoxel.coord.z,
-        });
+        if (event.button.button == SDL_BUTTON_RIGHT &&
+            m_lookedAtVoxel.hasPlacementTarget &&
+            m_placeVoxel) {
+            m_placeVoxel({
+                m_lookedAtVoxel.placementCoord.x,
+                m_lookedAtVoxel.placementCoord.y,
+                m_lookedAtVoxel.placementCoord.z,
+            });
+        } else if (event.button.button == SDL_BUTTON_LEFT && m_removeVoxel) {
+            m_removeVoxel({
+                m_lookedAtVoxel.coord.x,
+                m_lookedAtVoxel.coord.y,
+                m_lookedAtVoxel.coord.z,
+            });
+        }
     }
 }
 
@@ -859,7 +877,15 @@ void WorldSceneRenderer::beginFrame()
             m_lookedAtVoxel.coord.y,
             m_lookedAtVoxel.coord.z);
         ImGui::Text("Voxel material: %s", voxelMaterialLabel(m_lookedAtVoxel.material));
-        ImGui::TextUnformatted("Middle Click: remove selected voxel");
+        if (m_lookedAtVoxel.hasPlacementTarget) {
+            ImGui::Text(
+                "Placement voxel: (%d, %d, %d)",
+                m_lookedAtVoxel.placementCoord.x,
+                m_lookedAtVoxel.placementCoord.y,
+                m_lookedAtVoxel.placementCoord.z);
+        }
+        ImGui::TextUnformatted("Left Click: remove selected voxel");
+        ImGui::TextUnformatted("Right Click: place grass on adjacent face");
     } else {
         ImGui::TextUnformatted("Looked-at voxel: none");
     }
@@ -891,18 +917,22 @@ void WorldSceneRenderer::updateLookedAtVoxelState()
 
     const CameraBasis cameraBasis = buildCameraBasis(m_renderStateSnapshot.camera);
     ChunkCoord hitVoxel{};
+    ChunkCoord placementVoxel{};
     VoxelMaterialId hitMaterial = VoxelMaterialId::Air;
     if (!raycastSolidVoxel(
             chunkLookup,
             Ray3{.origin = cameraBasis.position, .direction = cameraBasis.forward},
             kLookedAtVoxelMaxDistanceMeters,
             hitVoxel,
-            hitMaterial)) {
+            hitMaterial,
+            &placementVoxel)) {
         return;
     }
 
     m_lookedAtVoxel.valid = true;
+    m_lookedAtVoxel.hasPlacementTarget = !isVoxelSolid(chunkLookup, placementVoxel);
     m_lookedAtVoxel.coord = hitVoxel;
+    m_lookedAtVoxel.placementCoord = placementVoxel;
     m_lookedAtVoxel.material = hitMaterial;
 }
 

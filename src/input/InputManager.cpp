@@ -17,6 +17,7 @@ bool InputManager::init() noexcept
 {
     resetBindings();
     clearState();
+    setMouseLookActive(true);
     return true;
 }
 
@@ -43,6 +44,9 @@ void InputManager::attachWindow(SDL_Window* window) noexcept
 
     setMouseLookActive(false);
     m_window = window;
+    if (m_window != nullptr) {
+        setMouseLookActive(true);
+    }
 }
 
 void InputManager::handleEvent(const SDL_Event& event) noexcept
@@ -52,20 +56,16 @@ void InputManager::handleEvent(const SDL_Event& event) noexcept
             if (event.key.scancode >= 0 && event.key.scancode < SDL_SCANCODE_COUNT) {
                 m_keyStates[static_cast<std::size_t>(event.key.scancode)] = true;
             }
+            if (event.key.scancode == SDL_SCANCODE_LALT || event.key.scancode == SDL_SCANCODE_RALT) {
+                setMouseLookActive(false);
+            }
             break;
         case SDL_EVENT_KEY_UP:
             if (event.key.scancode >= 0 && event.key.scancode < SDL_SCANCODE_COUNT) {
                 m_keyStates[static_cast<std::size_t>(event.key.scancode)] = false;
             }
-            break;
-        case SDL_EVENT_MOUSE_BUTTON_DOWN:
-            if (event.button.button == SDL_BUTTON_RIGHT) {
+            if (event.key.scancode == SDL_SCANCODE_LALT || event.key.scancode == SDL_SCANCODE_RALT) {
                 setMouseLookActive(true);
-            }
-            break;
-        case SDL_EVENT_MOUSE_BUTTON_UP:
-            if (event.button.button == SDL_BUTTON_RIGHT) {
-                setMouseLookActive(false);
             }
             break;
         case SDL_EVENT_MOUSE_MOTION:

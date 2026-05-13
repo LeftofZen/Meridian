@@ -29,6 +29,11 @@ class WorldChunkDatabase;
 
 class WorldChunkManager final {
 public:
+    struct VoxelEditRequest {
+        std::array<int, 3> voxelCoord{};
+        VoxelMaterialId material{VoxelMaterialId::Air};
+    };
+
     WorldChunkManager(TaskSystem& taskSystem, TerrainHeightmapGenerator* heightmapGenerator) noexcept;
     ~WorldChunkManager() = default;
 
@@ -53,6 +58,7 @@ public:
     void setStreamingCamera(const CameraRenderState& cameraState) noexcept;
     void setChunkGenerationDistanceChunks(float generationDistanceChunks) noexcept;
     void rebuildActiveTerrain();
+    void requestPlaceVoxel(std::array<int, 3> voxelCoord, VoxelMaterialId material);
     void requestRemoveVoxel(std::array<int, 3> voxelCoord);
 
 private:
@@ -98,6 +104,7 @@ private:
     void setStreamingCameraWorker(const CameraRenderState& cameraState) noexcept;
     void setChunkGenerationDistanceChunksWorker(float generationDistanceChunks) noexcept;
     void rebuildActiveTerrainWorker();
+    void placeVoxelWorker(std::array<int, 3> voxelCoord, VoxelMaterialId material);
     void removeVoxelWorker(std::array<int, 3> voxelCoord);
     void publishSnapshot();
 
@@ -152,6 +159,7 @@ private:
     int m_pendingFixedChunkGridSize{kDefaultFixedChunkGridSize};
     CameraRenderState m_pendingStreamingCameraState{};
     float m_pendingGenerationDistanceChunks{kDefaultGenerationDistanceChunks};
+    std::vector<VoxelEditRequest> m_pendingVoxelPlacements;
     std::vector<std::array<int, 3>> m_pendingVoxelRemovals;
     bool m_stopWorker{false};
     bool m_updateRequested{false};

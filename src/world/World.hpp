@@ -47,6 +47,7 @@ public:
     [[nodiscard]] TerrainHeightmapSettings terrainSettings() const;
     [[nodiscard]] std::vector<std::shared_ptr<const TerrainHeightmapTile>> terrainHeightmapTiles() const;
     void requestTerrainSettings(TerrainHeightmapSettings settings);
+    void requestPlaceVoxel(std::array<int, 3> voxelCoord, VoxelMaterialId material);
     void requestRemoveVoxel(std::array<int, 3> voxelCoord);
     void setInfiniteChunkStreamingEnabled(bool enabled) noexcept;
     void setFixedChunkGridSize(int gridSize) noexcept;
@@ -83,6 +84,7 @@ private:
     std::optional<int> m_pendingFixedChunkGridSize;
     std::optional<CameraRenderState> m_pendingStreamingCamera;
     std::optional<float> m_pendingGenerationDistanceChunks;
+    std::vector<WorldChunkManager::VoxelEditRequest> m_pendingVoxelPlacements;
     std::vector<std::array<int, 3>> m_pendingVoxelRemovals;
     bool m_tickRequested{false};
     bool m_stopWorker{false};

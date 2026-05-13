@@ -25,6 +25,11 @@ public:
         m_removeVoxel = std::move(removeVoxel);
     }
 
+    void setPlaceVoxelCallback(std::function<void(std::array<int, 3>)> placeVoxel)
+    {
+        m_placeVoxel = std::move(placeVoxel);
+    }
+
     bool init(VulkanContext& context) override;
     void shutdown() override;
     void handleEvent(const SDL_Event& event) override;
@@ -43,7 +48,9 @@ private:
 
     struct LookedAtVoxelState {
         bool valid{false};
+        bool hasPlacementTarget{false};
         ChunkCoord coord{};
+        ChunkCoord placementCoord{};
         VoxelMaterialId material{VoxelMaterialId::Air};
     };
 
@@ -62,6 +69,7 @@ private:
     LightGizmoDragState m_activeLightDrag;
     LookedAtVoxelState m_lookedAtVoxel;
     std::function<void(std::array<int, 3>)> m_removeVoxel;
+    std::function<void(std::array<int, 3>)> m_placeVoxel;
 };
 
 } // namespace Meridian

@@ -621,6 +621,23 @@ void WorldChunkManager::requestRemoveVoxel(std::array<int, 3> voxelCoord)
     m_commandCondition.notify_one();
 }
 
+void WorldChunkManager::requestPlaceVoxel(std::array<int, 3> voxelCoord, VoxelMaterialId material)
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingVoxelPlacements.push_back(VoxelEditRequest{
+            .voxelCoord = voxelCoord,
+            .material = material,
+        });
+        m_updateRequested = true;
+    }
+    m_commandCondition.notify_one();
+}
+
 void WorldChunkManager::workerMain(std::promise<bool> initResult)
 {
     tracy::SetThreadName("Chunk Manager Worker");
@@ -643,6 +660,7 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
         bool hasPendingFixedChunkGridSize = false;
         bool hasPendingStreamingCamera = false;
         bool hasPendingGenerationDistance = false;
+        std::vector<VoxelEditRequest> pendingVoxelPlacements;
         std::vector<std::array<int, 3>> pendingVoxelRemovals;
         bool pendingInfiniteChunkStreamingEnabled = kDefaultInfiniteChunkStreamingEnabled;
         int pendingFixedChunkGridSize = kDefaultFixedChunkGridSize;
@@ -661,6 +679,7 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
                     m_hasPendingFixedChunkGridSize ||
                     m_hasPendingStreamingCamera ||
                     m_hasPendingGenerationDistance ||
+                        !m_pendingVoxelPlacements.empty() ||
                     !m_pendingVoxelRemovals.empty();
             });
 
@@ -689,6 +708,8 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
                 pendingGenerationDistanceChunks = m_pendingGenerationDistanceChunks;
                 m_hasPendingGenerationDistance = false;
             }
+            pendingVoxelPlacements = std::move(m_pendingVoxelPlacements);
+            m_pendingVoxelPlacements.clear();
             pendingVoxelRemovals = std::move(m_pendingVoxelRemovals);
             m_pendingVoxelRemovals.clear();
         }
@@ -707,6 +728,9 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
         }
         if (rebuildRequested) {
             rebuildActiveTerrainWorker();
+        }
+        for (const VoxelEditRequest& placement : pendingVoxelPlacements) {
+            placeVoxelWorker(placement.voxelCoord, placement.material);
         }
         for (const std::array<int, 3>& voxelCoord : pendingVoxelRemovals) {
             removeVoxelWorker(voxelCoord);
@@ -1155,6 +1179,60 @@ void WorldChunkManager::removeVoxelWorker(std::array<int, 3> voxelCoord)
 
     voxel.density = 0.0F;
     voxel.materialId = static_cast<std::uint8_t>(VoxelMaterialId::Air);
+    SparseVoxelOctree octree = SparseVoxelOctree::build(voxels, residentChunk->voxelResolution());
+    WorldChunkStorage updatedChunk(
+        residentChunk->coord(),
+        residentChunk->key(),
+        residentChunk->voxelResolution(),
+        std::move(voxels),
+        std::move(octree));
+    m_residentChunks.upsert(std::move(updatedChunk));
+
+    if (WorldChunkStorage* updatedResidentChunk = m_residentChunks.find(chunkKey);
+        updatedResidentChunk != nullptr) {
+        cacheResidentChunkRenderData(*updatedResidentChunk);
+        persistResidentChunk(*updatedResidentChunk);
+    }
+
+    ++m_renderRevision;
+}
+
+void WorldChunkManager::placeVoxelWorker(std::array<int, 3> voxelCoord, VoxelMaterialId material)
+{
+    ZoneScopedN("WorldChunkManager::placeVoxelWorker");
+
+    const ChunkCoord chunkCoord{
+        .x = worldToChunkCoord(static_cast<float>(voxelCoord[0]) + 0.5F),
+        .y = worldToChunkCoord(static_cast<float>(voxelCoord[1]) + 0.5F),
+        .z = worldToChunkCoord(static_cast<float>(voxelCoord[2]) + 0.5F),
+    };
+    const ChunkKey chunkKey = makeChunkKey(chunkCoord);
+    WorldChunkStorage* residentChunk = m_residentChunks.find(chunkKey);
+    if (residentChunk == nullptr) {
+        return;
+    }
+
+    const int localX = voxelCoord[0] - chunkCoord.x * kWorldChunkSize;
+    const int localY = voxelCoord[1] - chunkCoord.y * kWorldChunkSize;
+    const int localZ = voxelCoord[2] - chunkCoord.z * kWorldChunkSize;
+    const int resolution = static_cast<int>(residentChunk->voxelResolution());
+    if (localX < 0 || localY < 0 || localZ < 0 ||
+        localX >= resolution || localY >= resolution || localZ >= resolution) {
+        return;
+    }
+
+    std::vector<VoxelSample> voxels = residentChunk->voxels();
+    const std::size_t voxelIndex =
+        static_cast<std::size_t>(localX) +
+        static_cast<std::size_t>(localY) * residentChunk->voxelResolution() +
+        static_cast<std::size_t>(localZ) * residentChunk->voxelResolution() * residentChunk->voxelResolution();
+    VoxelSample& voxel = voxels[voxelIndex];
+    if (voxel.density > 0.0F && voxel.materialId != static_cast<std::uint8_t>(VoxelMaterialId::Air)) {
+        return;
+    }
+
+    voxel.density = 1.0F;
+    voxel.materialId = static_cast<std::uint8_t>(material);
     SparseVoxelOctree octree = SparseVoxelOctree::build(voxels, residentChunk->voxelResolution());
     WorldChunkStorage updatedChunk(
         residentChunk->coord(),

@@ -333,6 +333,11 @@ bool Engine::init()
             m_world->requestRemoveVoxel(voxelCoord);
         }
     });
+    m_worldSceneRenderer->setPlaceVoxelCallback([this](std::array<int, 3> voxelCoord) {
+        if (m_world) {
+            m_world->requestPlaceVoxel(voxelCoord, VoxelMaterialId::Grass);
+        }
+    });
     MRD_INFO("[OK] World");
 
     MRD_INFO("=== All systems operational ===");
