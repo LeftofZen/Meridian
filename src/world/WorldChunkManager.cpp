@@ -68,6 +68,20 @@ namespace {
 constexpr float kSeaLevelHeight = 0.0F;
 constexpr float kMaxWatershedDepthMeters = 6.0F;
 
+[[nodiscard]] float chunkDistanceSquaredToCamera(
+    ChunkCoord coord,
+    const CameraRenderState& cameraState) noexcept
+{
+    const float chunkExtent = static_cast<float>(kWorldChunkSize);
+    const float centerX = static_cast<float>(coord.x * kWorldChunkSize) + chunkExtent * 0.5F;
+    const float centerY = static_cast<float>(coord.y * kWorldChunkSize) + chunkExtent * 0.5F;
+    const float centerZ = static_cast<float>(coord.z * kWorldChunkSize) + chunkExtent * 0.5F;
+    const float dx = centerX - cameraState.position[0];
+    const float dy = centerY - cameraState.position[1];
+    const float dz = centerZ - cameraState.position[2];
+    return dx * dx + dy * dy + dz * dz;
+}
+
 struct TerrainMaterialSample {
     float heightNormalized{0.0F};
     float ridgeSigned{0.0F};
@@ -353,6 +367,8 @@ bool WorldChunkManager::init()
         m_stopWorker = false;
         m_updateRequested = false;
         m_rebuildRequested = false;
+        m_hasPendingInfiniteChunkStreamingEnabled = false;
+        m_hasPendingFixedChunkGridSize = false;
         m_hasPendingStreamingCamera = false;
         m_hasPendingGenerationDistance = false;
     }
@@ -372,8 +388,17 @@ bool WorldChunkManager::init()
         return false;
     }
 
-    MRD_INFO("WorldChunkManager initialized (chunk resolution: {}^3 voxels)",
-        kWorldChunkResolution);
+    if (usesFixedChunkGrid()) {
+        MRD_INFO(
+            "WorldChunkManager initialized (chunk resolution: {}^3 voxels, startup mode: fixed static grid {}x{})",
+            kWorldChunkResolution,
+            m_fixedChunkGridSize,
+            m_fixedChunkGridSize);
+    } else {
+        MRD_INFO(
+            "WorldChunkManager initialized (chunk resolution: {}^3 voxels, startup mode: infinite streaming)",
+            kWorldChunkResolution);
+    }
     return true;
 }
 
@@ -493,14 +518,73 @@ void WorldChunkManager::setStreamingCamera(const CameraRenderState& cameraState)
     m_commandCondition.notify_one();
 }
 
+void WorldChunkManager::setInfiniteChunkStreamingEnabled(bool enabled) noexcept
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingInfiniteChunkStreamingEnabled = enabled;
+        m_hasPendingInfiniteChunkStreamingEnabled = true;
+        m_updateRequested = true;
+    }
+    m_commandCondition.notify_one();
+}
+
+void WorldChunkManager::setFixedChunkGridSize(int gridSize) noexcept
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingFixedChunkGridSize = gridSize;
+        m_hasPendingFixedChunkGridSize = true;
+        m_updateRequested = true;
+    }
+    m_commandCondition.notify_one();
+}
+
+void WorldChunkManager::setInfiniteChunkStreamingEnabledWorker(bool enabled) noexcept
+{
+    m_infiniteChunkStreamingEnabled = enabled;
+    if (enabled) {
+        m_hasFixedStreamingFocus = false;
+        return;
+    }
+
+    if (m_hasStreamingCamera) {
+        m_hasFixedStreamingFocus = true;
+    }
+}
+
+void WorldChunkManager::setFixedChunkGridSizeWorker(int gridSize) noexcept
+{
+    int normalizedGridSize = std::clamp(gridSize, 1, kMaxFixedChunkGridSize);
+    if ((normalizedGridSize % 2) == 0) {
+        normalizedGridSize = std::min(normalizedGridSize + 1, kMaxFixedChunkGridSize);
+    }
+
+    m_fixedChunkGridSize = normalizedGridSize;
+}
+
 void WorldChunkManager::setStreamingCameraWorker(const CameraRenderState& cameraState) noexcept
 {
     m_streamingCameraState = cameraState;
-    m_streamingFocusChunk = ChunkCoord{
+    const ChunkCoord cameraChunk{
         .x = worldToChunkCoord(cameraState.position[0]),
         .y = worldToChunkCoord(cameraState.position[1]),
         .z = worldToChunkCoord(cameraState.position[2]),
     };
+
+    if (m_infiniteChunkStreamingEnabled || !m_hasFixedStreamingFocus) {
+        m_streamingFocusChunk = cameraChunk;
+        m_hasFixedStreamingFocus = !m_infiniteChunkStreamingEnabled;
+    }
+
     m_hasStreamingCamera = true;
 }
 
@@ -555,9 +639,13 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
         bool stopRequested = false;
         bool updateRequested = false;
         bool rebuildRequested = false;
+        bool hasPendingInfiniteChunkStreamingEnabled = false;
+        bool hasPendingFixedChunkGridSize = false;
         bool hasPendingStreamingCamera = false;
         bool hasPendingGenerationDistance = false;
         std::vector<std::array<int, 3>> pendingVoxelRemovals;
+        bool pendingInfiniteChunkStreamingEnabled = kDefaultInfiniteChunkStreamingEnabled;
+        int pendingFixedChunkGridSize = kDefaultFixedChunkGridSize;
         CameraRenderState pendingStreamingCameraState{};
         float pendingGenerationDistanceChunks = kDefaultGenerationDistanceChunks;
 
@@ -569,6 +657,8 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
                 return m_stopWorker ||
                     m_updateRequested ||
                     m_rebuildRequested ||
+                    m_hasPendingInfiniteChunkStreamingEnabled ||
+                    m_hasPendingFixedChunkGridSize ||
                     m_hasPendingStreamingCamera ||
                     m_hasPendingGenerationDistance ||
                     !m_pendingVoxelRemovals.empty();
@@ -579,6 +669,16 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
             m_updateRequested = false;
             rebuildRequested = m_rebuildRequested;
             m_rebuildRequested = false;
+            hasPendingInfiniteChunkStreamingEnabled = m_hasPendingInfiniteChunkStreamingEnabled;
+            if (hasPendingInfiniteChunkStreamingEnabled) {
+                pendingInfiniteChunkStreamingEnabled = m_pendingInfiniteChunkStreamingEnabled;
+                m_hasPendingInfiniteChunkStreamingEnabled = false;
+            }
+            hasPendingFixedChunkGridSize = m_hasPendingFixedChunkGridSize;
+            if (hasPendingFixedChunkGridSize) {
+                pendingFixedChunkGridSize = m_pendingFixedChunkGridSize;
+                m_hasPendingFixedChunkGridSize = false;
+            }
             hasPendingStreamingCamera = m_hasPendingStreamingCamera;
             if (hasPendingStreamingCamera) {
                 pendingStreamingCameraState = m_pendingStreamingCameraState;
@@ -593,6 +693,12 @@ void WorldChunkManager::workerMain(std::promise<bool> initResult)
             m_pendingVoxelRemovals.clear();
         }
 
+        if (hasPendingInfiniteChunkStreamingEnabled) {
+            setInfiniteChunkStreamingEnabledWorker(pendingInfiniteChunkStreamingEnabled);
+        }
+        if (hasPendingFixedChunkGridSize) {
+            setFixedChunkGridSizeWorker(pendingFixedChunkGridSize);
+        }
         if (hasPendingGenerationDistance) {
             setChunkGenerationDistanceChunksWorker(pendingGenerationDistanceChunks);
         }
@@ -759,6 +865,16 @@ void WorldChunkManager::publishSnapshot()
     m_snapshot = std::move(snapshot);
 }
 
+bool WorldChunkManager::usesFixedChunkGrid() const noexcept
+{
+    return !m_infiniteChunkStreamingEnabled;
+}
+
+int WorldChunkManager::fixedChunkGridRadiusXZ() const noexcept
+{
+    return std::max(0, m_fixedChunkGridSize / 2);
+}
+
 int WorldChunkManager::generationRadiusXZ() const noexcept
 {
     return std::max(1, static_cast<int>(std::ceil(m_generationDistanceChunks)));
@@ -776,7 +892,19 @@ void WorldChunkManager::queueChunksAroundFocus()
     }
 
     ZoneScopedN("WorldChunkManager::queueChunksAroundFocus");
-    const int radiusXZ = generationRadiusXZ();
+    const int radiusXZ = usesFixedChunkGrid() ? fixedChunkGridRadiusXZ() : generationRadiusXZ();
+
+    struct ChunkRequestCandidate {
+        ChunkCoord coord;
+        bool touchedByCameraRays{false};
+        float distanceSquaredToCamera{0.0F};
+    };
+
+    std::vector<ChunkRequestCandidate> candidates;
+    candidates.reserve(
+        static_cast<std::size_t>(radiusXZ * 2 + 1) *
+        static_cast<std::size_t>(radiusXZ * 2 + 1) *
+        static_cast<std::size_t>(kStreamChunksBelowFocus + kStreamChunksAboveFocus + 1));
 
     for (int y = m_streamingFocusChunk.y - kStreamChunksBelowFocus;
          y <= m_streamingFocusChunk.y + kStreamChunksAboveFocus;
@@ -787,9 +915,42 @@ void WorldChunkManager::queueChunksAroundFocus()
             for (int x = m_streamingFocusChunk.x - radiusXZ;
                  x <= m_streamingFocusChunk.x + radiusXZ;
                  ++x) {
-                requestChunk(ChunkCoord{.x = x, .y = y, .z = z});
+                const ChunkCoord coord{.x = x, .y = y, .z = z};
+                candidates.push_back(ChunkRequestCandidate{
+                    .coord = coord,
+                    .touchedByCameraRays = m_chunkGenerationVisibility.canGenerateChunk(
+                        coord,
+                        m_streamingCameraState,
+                        m_solidOccluderKeys),
+                    .distanceSquaredToCamera = chunkDistanceSquaredToCamera(
+                        coord,
+                        m_streamingCameraState),
+                });
             }
         }
+    }
+
+    std::sort(
+        candidates.begin(),
+        candidates.end(),
+        [](const ChunkRequestCandidate& left, const ChunkRequestCandidate& right) {
+            if (left.touchedByCameraRays != right.touchedByCameraRays) {
+                return left.touchedByCameraRays > right.touchedByCameraRays;
+            }
+            if (left.distanceSquaredToCamera != right.distanceSquaredToCamera) {
+                return left.distanceSquaredToCamera < right.distanceSquaredToCamera;
+            }
+            if (left.coord.y != right.coord.y) {
+                return left.coord.y < right.coord.y;
+            }
+            if (left.coord.z != right.coord.z) {
+                return left.coord.z < right.coord.z;
+            }
+            return left.coord.x < right.coord.x;
+        });
+
+    for (const ChunkRequestCandidate& candidate : candidates) {
+        requestChunk(candidate.coord);
     }
 }
 
@@ -799,7 +960,7 @@ bool WorldChunkManager::shouldKeepChunk(ChunkCoord coord) const noexcept
         return true;
     }
 
-    const int radiusXZ = retentionRadiusXZ();
+    const int radiusXZ = usesFixedChunkGrid() ? fixedChunkGridRadiusXZ() : retentionRadiusXZ();
     const bool withinXZ =
         std::abs(coord.x - m_streamingFocusChunk.x) <= radiusXZ &&
         std::abs(coord.z - m_streamingFocusChunk.z) <= radiusXZ;
@@ -815,7 +976,7 @@ bool WorldChunkManager::shouldRequestChunk(ChunkCoord coord) const noexcept
         return true;
     }
 
-    const int radiusXZ = generationRadiusXZ();
+    const int radiusXZ = usesFixedChunkGrid() ? fixedChunkGridRadiusXZ() : generationRadiusXZ();
     const bool withinXZ =
         std::abs(coord.x - m_streamingFocusChunk.x) <= radiusXZ &&
         std::abs(coord.z - m_streamingFocusChunk.z) <= radiusXZ;

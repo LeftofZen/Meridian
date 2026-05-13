@@ -803,6 +803,32 @@ void WorldSceneRenderer::beginFrame()
 
     float generationDistanceChunks =
         m_renderStateSnapshot.worldRenderSettings.chunkGenerationDistanceChunks;
+    bool infiniteChunkStreamingEnabled =
+        m_renderStateSnapshot.worldRenderSettings.infiniteChunkStreamingEnabled;
+    int fixedChunkGridSize = m_renderStateSnapshot.worldRenderSettings.fixedChunkGridSize;
+
+    if (ImGui::Checkbox("Infinite Chunk Streaming", &infiniteChunkStreamingEnabled)) {
+        m_renderStateStore->setInfiniteChunkStreamingEnabled(infiniteChunkStreamingEnabled);
+        m_renderStateSnapshot.worldRenderSettings.infiniteChunkStreamingEnabled =
+            infiniteChunkStreamingEnabled;
+    }
+
+    if (!infiniteChunkStreamingEnabled) {
+        if (ImGui::SliderInt("Fixed Chunk Grid Size", &fixedChunkGridSize, 1, 17)) {
+            if ((fixedChunkGridSize % 2) == 0) {
+                ++fixedChunkGridSize;
+            }
+
+            m_renderStateStore->setFixedChunkGridSize(fixedChunkGridSize);
+            m_renderStateSnapshot.worldRenderSettings.fixedChunkGridSize = fixedChunkGridSize;
+        }
+        ImGui::Text(
+            "Static world footprint: %d x %d chunks",
+            m_renderStateSnapshot.worldRenderSettings.fixedChunkGridSize,
+            m_renderStateSnapshot.worldRenderSettings.fixedChunkGridSize);
+    }
+
+    ImGui::BeginDisabled(!infiniteChunkStreamingEnabled);
     if (ImGui::SliderFloat(
             "Chunk Generation Distance (chunks)",
             &generationDistanceChunks,
@@ -813,10 +839,16 @@ void WorldSceneRenderer::beginFrame()
         m_renderStateSnapshot.worldRenderSettings.chunkGenerationDistanceChunks =
             generationDistanceChunks;
     }
+    ImGui::EndDisabled();
 
-    ImGui::Text(
-        "Approx generation radius: %.0f m",
-        m_renderStateSnapshot.worldRenderSettings.chunkGenerationDistanceChunks * 32.0F);
+    if (infiniteChunkStreamingEnabled) {
+        ImGui::Text(
+            "Approx generation radius: %.0f m",
+            m_renderStateSnapshot.worldRenderSettings.chunkGenerationDistanceChunks * 32.0F);
+    } else {
+        ImGui::TextUnformatted(
+            "Static mode anchors the chunk grid to the first streamed camera chunk.");
+    }
     ImGui::Text(
         "Chunk Wireframe: %s (F4)",
         m_chunkWireframeEnabled ? "On" : "Off");
@@ -832,7 +864,9 @@ void WorldSceneRenderer::beginFrame()
         ImGui::TextUnformatted("Looked-at voxel: none");
     }
     ImGui::TextWrapped(
-        "Chunk generation distance controls how far terrain stays resident and gets streamed from cache or generated around the camera.");
+        infiniteChunkStreamingEnabled
+            ? "Chunk generation distance controls how far terrain stays resident and gets streamed from cache or generated around the camera."
+            : "Fixed chunk grid mode disables infinite streaming and keeps a static world footprint for testing and prototyping.");
     ImGui::End();
 
     drawCenterReticle();

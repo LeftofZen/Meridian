@@ -31,6 +31,8 @@ struct WorldRenderSnapshot {
 };
 
 struct WorldRenderSettingsSnapshot {
+    bool infiniteChunkStreamingEnabled{false};
+    int fixedChunkGridSize{3};
     float chunkGenerationDistanceChunks{8.0F};
     std::uint64_t revision{0};
 };
@@ -126,10 +128,49 @@ public:
         ++m_snapshot.worldRenderSettings.revision;
     }
 
+    void setInfiniteChunkStreamingEnabled(bool enabled)
+    {
+        std::scoped_lock lock(m_mutex);
+        if (m_snapshot.worldRenderSettings.infiniteChunkStreamingEnabled == enabled) {
+            return;
+        }
+
+        m_snapshot.worldRenderSettings.infiniteChunkStreamingEnabled = enabled;
+        ++m_snapshot.worldRenderSettings.revision;
+    }
+
+    void setFixedChunkGridSize(int gridSize)
+    {
+        std::scoped_lock lock(m_mutex);
+        int clampedGridSize = std::clamp(gridSize, 1, 65);
+        if ((clampedGridSize % 2) == 0) {
+            clampedGridSize = std::min(clampedGridSize + 1, 65);
+        }
+
+        if (m_snapshot.worldRenderSettings.fixedChunkGridSize == clampedGridSize) {
+            return;
+        }
+
+        m_snapshot.worldRenderSettings.fixedChunkGridSize = clampedGridSize;
+        ++m_snapshot.worldRenderSettings.revision;
+    }
+
     [[nodiscard]] float worldChunkGenerationDistanceChunks() const
     {
         std::scoped_lock lock(m_mutex);
         return m_snapshot.worldRenderSettings.chunkGenerationDistanceChunks;
+    }
+
+    [[nodiscard]] bool infiniteChunkStreamingEnabled() const
+    {
+        std::scoped_lock lock(m_mutex);
+        return m_snapshot.worldRenderSettings.infiniteChunkStreamingEnabled;
+    }
+
+    [[nodiscard]] int fixedChunkGridSize() const
+    {
+        std::scoped_lock lock(m_mutex);
+        return m_snapshot.worldRenderSettings.fixedChunkGridSize;
     }
 
     [[nodiscard]] RenderStateSnapshot snapshot() const

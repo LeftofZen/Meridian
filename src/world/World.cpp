@@ -156,6 +156,32 @@ void World::setStreamingCamera(const CameraRenderState& cameraState) noexcept
     m_commandCondition.notify_one();
 }
 
+void World::setInfiniteChunkStreamingEnabled(bool enabled) noexcept
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingInfiniteChunkStreamingEnabled = enabled;
+    }
+    m_commandCondition.notify_one();
+}
+
+void World::setFixedChunkGridSize(int gridSize) noexcept
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingFixedChunkGridSize = gridSize;
+    }
+    m_commandCondition.notify_one();
+}
+
 void World::setChunkGenerationDistanceChunks(float generationDistanceChunks) noexcept
 {
     if (!m_initialised) {
@@ -218,6 +244,8 @@ void World::workerMain(std::promise<void> readySignal)
         bool stopWorker = false;
         bool tickRequested = false;
         std::optional<TerrainHeightmapSettings> pendingTerrainSettings;
+        std::optional<bool> pendingInfiniteChunkStreamingEnabled;
+        std::optional<int> pendingFixedChunkGridSize;
         std::optional<CameraRenderState> pendingStreamingCamera;
         std::optional<float> pendingGenerationDistanceChunks;
         std::vector<std::array<int, 3>> pendingVoxelRemovals;
@@ -228,6 +256,8 @@ void World::workerMain(std::promise<void> readySignal)
                 return m_stopWorker ||
                     m_tickRequested ||
                     m_pendingTerrainSettings.has_value() ||
+                    m_pendingInfiniteChunkStreamingEnabled.has_value() ||
+                    m_pendingFixedChunkGridSize.has_value() ||
                     m_pendingStreamingCamera.has_value() ||
                     m_pendingGenerationDistanceChunks.has_value() ||
                     !m_pendingVoxelRemovals.empty();
@@ -238,6 +268,10 @@ void World::workerMain(std::promise<void> readySignal)
             m_tickRequested = false;
             pendingTerrainSettings = m_pendingTerrainSettings;
             m_pendingTerrainSettings.reset();
+            pendingInfiniteChunkStreamingEnabled = m_pendingInfiniteChunkStreamingEnabled;
+            m_pendingInfiniteChunkStreamingEnabled.reset();
+            pendingFixedChunkGridSize = m_pendingFixedChunkGridSize;
+            m_pendingFixedChunkGridSize.reset();
             pendingStreamingCamera = m_pendingStreamingCamera;
             m_pendingStreamingCamera.reset();
             pendingGenerationDistanceChunks = m_pendingGenerationDistanceChunks;
@@ -246,6 +280,12 @@ void World::workerMain(std::promise<void> readySignal)
             m_pendingVoxelRemovals.clear();
         }
 
+        if (pendingInfiniteChunkStreamingEnabled.has_value() && m_chunkManager) {
+            m_chunkManager->setInfiniteChunkStreamingEnabled(*pendingInfiniteChunkStreamingEnabled);
+        }
+        if (pendingFixedChunkGridSize.has_value() && m_chunkManager) {
+            m_chunkManager->setFixedChunkGridSize(*pendingFixedChunkGridSize);
+        }
         if (pendingGenerationDistanceChunks.has_value() && m_chunkManager) {
             m_chunkManager->setChunkGenerationDistanceChunks(*pendingGenerationDistanceChunks);
         }

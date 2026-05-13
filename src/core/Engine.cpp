@@ -307,6 +307,9 @@ bool Engine::init()
     if (m_freeCameraController) {
         const CameraRenderState cameraState =
             buildCameraRenderState(*m_freeCameraController, m_vulkan.get());
+        m_world->setInfiniteChunkStreamingEnabled(
+            m_renderStateStore.infiniteChunkStreamingEnabled());
+        m_world->setFixedChunkGridSize(m_renderStateStore.fixedChunkGridSize());
         m_world->setChunkGenerationDistanceChunks(
             m_renderStateStore.worldChunkGenerationDistanceChunks());
         m_world->setStreamingCamera(cameraState);
@@ -378,6 +381,9 @@ void Engine::run()
                     if (system == m_freeCameraController.get() && m_world != nullptr) {
                         const CameraRenderState cameraState =
                             buildCameraRenderState(*m_freeCameraController, m_vulkan.get());
+                        m_world->setInfiniteChunkStreamingEnabled(
+                            m_renderStateStore.infiniteChunkStreamingEnabled());
+                        m_world->setFixedChunkGridSize(m_renderStateStore.fixedChunkGridSize());
                         m_world->setChunkGenerationDistanceChunks(
                             m_renderStateStore.worldChunkGenerationDistanceChunks());
                         m_world->setStreamingCamera(cameraState);
