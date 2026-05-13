@@ -51,6 +51,7 @@ private:
     void resetBindings() noexcept;
     void clearState() noexcept;
     void setMouseLookActive(bool active) noexcept;
+    void refreshMouseLookFromModifiers() noexcept;
 
     std::array<SDL_Scancode, static_cast<std::size_t>(InputAction::Count)> m_bindings{};
     std::array<bool, SDL_SCANCODE_COUNT> m_keyStates{};

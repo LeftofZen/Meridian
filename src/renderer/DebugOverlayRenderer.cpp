@@ -312,19 +312,24 @@ void drawTerrainMosaic(
     int maximumChunkX = std::numeric_limits<int>::min();
     int minimumChunkZ = std::numeric_limits<int>::max();
     int maximumChunkZ = std::numeric_limits<int>::min();
-    bool hasVisibleChunk = false;
+    bool hasSliceChunk = false;
 
-    for (const auto& [key, chunk] : visibleChunkLookup) {
+    for (const auto& [key, chunk] : sliceChunkLookup) {
         (void)key;
 
         minimumChunkX = std::min(minimumChunkX, chunk.coord.x);
         maximumChunkX = std::max(maximumChunkX, chunk.coord.x);
         minimumChunkZ = std::min(minimumChunkZ, chunk.coord.z);
         maximumChunkZ = std::max(maximumChunkZ, chunk.coord.z);
-        hasVisibleChunk = true;
+        hasSliceChunk = true;
     }
 
-    if (!hasVisibleChunk) {
+    if (!hasSliceChunk) {
+        ImGui::TextDisabled("No chunk activity is available on slice Y=%d.", selectedChunkSliceY);
+        return;
+    }
+
+    if (visibleChunkLookup.empty()) {
         ImGui::TextDisabled("No visible chunk activity for the selected filters on slice Y=%d.", selectedChunkSliceY);
         return;
     }
@@ -518,7 +523,7 @@ void drawTerrainMosaic(
     const int totalVisibleCells = chunkSpanX * chunkSpanZ;
     const int notGeneratedCount = std::max(
         0,
-        totalVisibleCells - static_cast<int>(visibleChunkLookup.size()));
+        totalVisibleCells - static_cast<int>(sliceChunkLookup.size()));
 
     const ImVec2 legendMin(canvasMax.x - kLegendWidth - 10.0F, canvasMin.y + 10.0F);
     const ImVec2 legendMax(legendMin.x + kLegendWidth, legendMin.y + kLegendHeight);

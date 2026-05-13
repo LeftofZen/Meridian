@@ -3,7 +3,9 @@
 #include "renderer/IRenderFeature.hpp"
 #include "renderer/RenderStateStore.hpp"
 
+#include <array>
 #include <functional>
+#include <unordered_map>
 
 namespace Meridian {
 
@@ -55,6 +57,7 @@ private:
     };
 
     void drawChunkWireframeOverlay();
+    void rebuildFrameChunkLookup();
     void updateLookedAtVoxelState();
     void drawCenterReticle();
     void drawLookedAtVoxelOverlay();
@@ -68,6 +71,7 @@ private:
     bool m_chunkWireframeEnabled{false};
     LightGizmoDragState m_activeLightDrag;
     LookedAtVoxelState m_lookedAtVoxel;
+    std::unordered_map<ChunkKey, const WorldChunkRenderData*> m_frameChunkLookup;
     std::function<void(std::array<int, 3>)> m_removeVoxel;
     std::function<void(std::array<int, 3>)> m_placeVoxel;
 };

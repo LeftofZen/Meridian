@@ -1274,7 +1274,7 @@ bool traceWaterMedium(Ray ray, float maxDistance, out Hit hit, out uint transmit
         ray.direction.y == 0.0 ? 1e30 : (nextBoundary.y - ray.origin.y) / ray.direction.y,
         ray.direction.z == 0.0 ? 1e30 : (nextBoundary.z - ray.origin.z) / ray.direction.z);
 
-    const int maxMediumSteps = int(max(pc.settings.w, 1u));
+    const int maxMediumSteps = int(max(pc.settings.w, 1u)) * max(chunkResolution(), 1);
     for (int stepIndex = 0; stepIndex < maxMediumSteps; ++stepIndex) {
         const vec3 stepMask = vec3(
             bvec3(

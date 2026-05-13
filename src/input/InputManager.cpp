@@ -11,6 +11,11 @@ constexpr std::size_t actionIndex(InputAction action) noexcept
     return static_cast<std::size_t>(action);
 }
 
+[[nodiscard]] bool isAltScancode(SDL_Scancode scancode) noexcept
+{
+    return scancode == SDL_SCANCODE_LALT || scancode == SDL_SCANCODE_RALT;
+}
+
 } // namespace
 
 bool InputManager::init() noexcept
@@ -56,16 +61,16 @@ void InputManager::handleEvent(const SDL_Event& event) noexcept
             if (event.key.scancode >= 0 && event.key.scancode < SDL_SCANCODE_COUNT) {
                 m_keyStates[static_cast<std::size_t>(event.key.scancode)] = true;
             }
-            if (event.key.scancode == SDL_SCANCODE_LALT || event.key.scancode == SDL_SCANCODE_RALT) {
-                setMouseLookActive(false);
+            if (isAltScancode(event.key.scancode)) {
+                refreshMouseLookFromModifiers();
             }
             break;
         case SDL_EVENT_KEY_UP:
             if (event.key.scancode >= 0 && event.key.scancode < SDL_SCANCODE_COUNT) {
                 m_keyStates[static_cast<std::size_t>(event.key.scancode)] = false;
             }
-            if (event.key.scancode == SDL_SCANCODE_LALT || event.key.scancode == SDL_SCANCODE_RALT) {
-                setMouseLookActive(true);
+            if (isAltScancode(event.key.scancode)) {
+                refreshMouseLookFromModifiers();
             }
             break;
         case SDL_EVENT_MOUSE_MOTION:
@@ -160,6 +165,14 @@ void InputManager::clearState() noexcept
     m_pendingMouseDeltaY = 0.0F;
     m_frameMouseDeltaX = 0.0F;
     m_frameMouseDeltaY = 0.0F;
+}
+
+void InputManager::refreshMouseLookFromModifiers() noexcept
+{
+    const bool altHeld =
+        m_keyStates[static_cast<std::size_t>(SDL_SCANCODE_LALT)] ||
+        m_keyStates[static_cast<std::size_t>(SDL_SCANCODE_RALT)];
+    setMouseLookActive(!altHeld);
 }
 
 void InputManager::setMouseLookActive(bool active) noexcept

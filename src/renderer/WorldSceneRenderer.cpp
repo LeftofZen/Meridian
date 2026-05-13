@@ -744,6 +744,7 @@ void WorldSceneRenderer::shutdown()
 {
     m_context = nullptr;
     m_lookedAtVoxel = LookedAtVoxelState{};
+    m_frameChunkLookup.clear();
     clearActiveLightDrag();
 }
 
@@ -797,6 +798,7 @@ void WorldSceneRenderer::beginFrame()
         return;
     }
 
+    rebuildFrameChunkLookup();
     updateLookedAtVoxelState();
 
     ImGui::SetNextWindowSize(ImVec2(360.0F, 0.0F), ImGuiCond_FirstUseEver);
@@ -901,17 +903,20 @@ void WorldSceneRenderer::beginFrame()
     drawLightGizmoOverlay();
 }
 
+void WorldSceneRenderer::rebuildFrameChunkLookup()
+{
+    m_frameChunkLookup.clear();
+    m_frameChunkLookup.reserve(m_renderStateSnapshot.world.chunks.size());
+    for (const WorldChunkRenderData& chunk : m_renderStateSnapshot.world.chunks) {
+        m_frameChunkLookup.emplace(makeChunkKey(chunk.coord), &chunk);
+    }
+}
+
 void WorldSceneRenderer::updateLookedAtVoxelState()
 {
     m_lookedAtVoxel = LookedAtVoxelState{};
 
-    std::unordered_map<ChunkKey, const WorldChunkRenderData*> chunkLookup;
-    chunkLookup.reserve(m_renderStateSnapshot.world.chunks.size());
-    for (const WorldChunkRenderData& chunk : m_renderStateSnapshot.world.chunks) {
-        chunkLookup.emplace(makeChunkKey(chunk.coord), &chunk);
-    }
-
-    if (chunkLookup.empty()) {
+    if (m_frameChunkLookup.empty()) {
         return;
     }
 
@@ -920,7 +925,7 @@ void WorldSceneRenderer::updateLookedAtVoxelState()
     ChunkCoord placementVoxel{};
     VoxelMaterialId hitMaterial = VoxelMaterialId::Air;
     if (!raycastSolidVoxel(
-            chunkLookup,
+            m_frameChunkLookup,
             Ray3{.origin = cameraBasis.position, .direction = cameraBasis.forward},
             kLookedAtVoxelMaxDistanceMeters,
             hitVoxel,
@@ -930,7 +935,7 @@ void WorldSceneRenderer::updateLookedAtVoxelState()
     }
 
     m_lookedAtVoxel.valid = true;
-    m_lookedAtVoxel.hasPlacementTarget = !isVoxelSolid(chunkLookup, placementVoxel);
+    m_lookedAtVoxel.hasPlacementTarget = !isVoxelSolid(m_frameChunkLookup, placementVoxel);
     m_lookedAtVoxel.coord = hitVoxel;
     m_lookedAtVoxel.placementCoord = placementVoxel;
     m_lookedAtVoxel.material = hitMaterial;
@@ -1399,13 +1404,7 @@ void WorldSceneRenderer::drawLookedAtVoxelOverlay()
     const float tanHalfFov = std::tan(verticalFovDegrees * 0.5F * kPi / 180.0F);
     const CameraBasis cameraBasis = buildCameraBasis(m_renderStateSnapshot.camera);
 
-    std::unordered_map<ChunkKey, const WorldChunkRenderData*> chunkLookup;
-    chunkLookup.reserve(m_renderStateSnapshot.world.chunks.size());
-    for (const WorldChunkRenderData& chunk : m_renderStateSnapshot.world.chunks) {
-        chunkLookup.emplace(makeChunkKey(chunk.coord), &chunk);
-    }
-
-    if (chunkLookup.empty()) {
+    if (m_frameChunkLookup.empty()) {
         return;
     }
 
@@ -1456,7 +1455,7 @@ void WorldSceneRenderer::drawLookedAtVoxelOverlay()
             .y = m_lookedAtVoxel.coord.y + face.neighborOffset.y,
             .z = m_lookedAtVoxel.coord.z + face.neighborOffset.z,
         };
-        if (isVoxelSolid(chunkLookup, neighborCoord)) {
+        if (isVoxelSolid(m_frameChunkLookup, neighborCoord)) {
             continue;
         }
 

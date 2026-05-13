@@ -1012,7 +1012,18 @@ bool WorldChunkManager::shouldRequestChunk(ChunkCoord coord) const noexcept
 
 bool WorldChunkManager::shouldGenerateChunk(ChunkCoord coord) const noexcept
 {
-    return shouldRequestChunk(coord);
+    if (!shouldRequestChunk(coord)) {
+        return false;
+    }
+
+    if (!m_hasStreamingCamera) {
+        return true;
+    }
+
+    return m_chunkGenerationVisibility.canGenerateChunk(
+        coord,
+        m_streamingCameraState,
+        m_solidOccluderKeys);
 }
 
 void WorldChunkManager::persistResidentChunks()

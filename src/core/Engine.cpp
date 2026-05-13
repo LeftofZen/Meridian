@@ -407,8 +407,8 @@ void Engine::run()
         m_renderStateStore.updateUpdateTiming(frameDeltaMilliseconds, frameCpuMilliseconds);
         if (m_world) {
             const std::uint64_t worldRenderRevision = m_world->getRenderRevision();
-            std::vector<WorldChunkDebugData> chunkDebugData = m_world->buildChunkDebugData();
             if (worldRenderRevision != m_cachedWorldRenderRevision) {
+                std::vector<WorldChunkDebugData> chunkDebugData = m_world->buildChunkDebugData();
                 m_renderStateStore.updateWorldStats(
                     m_world->getResidentChunkCount(),
                     m_world->getInFlightChunkCount(),
@@ -422,8 +422,7 @@ void Engine::run()
                     m_world->getResidentChunkCount(),
                     m_world->getInFlightChunkCount(),
                     m_world->getPendingChunkCount(),
-                    worldRenderRevision,
-                    std::move(chunkDebugData));
+                    worldRenderRevision);
             }
         }
         FrameMarkNamed("Update");

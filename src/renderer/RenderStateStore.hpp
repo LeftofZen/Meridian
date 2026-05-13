@@ -69,6 +69,19 @@ public:
         std::size_t residentChunkCount,
         std::size_t inFlightChunkCount,
         std::size_t pendingChunkCount,
+        std::uint64_t revision)
+    {
+        std::scoped_lock lock(m_mutex);
+        m_snapshot.world.residentChunkCount = residentChunkCount;
+        m_snapshot.world.inFlightChunkCount = inFlightChunkCount;
+        m_snapshot.world.pendingChunkCount = pendingChunkCount;
+        m_snapshot.world.revision = revision;
+    }
+
+    void updateWorldStats(
+        std::size_t residentChunkCount,
+        std::size_t inFlightChunkCount,
+        std::size_t pendingChunkCount,
         std::uint64_t revision,
         std::vector<WorldChunkDebugData> chunkDebugData)
     {
