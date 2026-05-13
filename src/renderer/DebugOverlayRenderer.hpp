@@ -75,6 +75,11 @@ private:
     std::function<void(const TerrainHeightmapSettings&)> m_requestTerrainSettings;
     std::function<std::vector<std::shared_ptr<const TerrainHeightmapTile>>()> m_getTerrainHeightmapTiles;
     int m_terrainHeightmapPreviewChannel{0};
+    int m_terrainChunkSliceY{0};
+    bool m_showQueuedChunks{true};
+    bool m_showLoadingChunks{true};
+    bool m_showGeneratingChunks{true};
+    bool m_showGeneratedChunks{true};
 };
 
 } // namespace Meridian

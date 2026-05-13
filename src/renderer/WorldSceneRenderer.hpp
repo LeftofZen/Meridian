@@ -3,6 +3,10 @@
 #include "renderer/IRenderFeature.hpp"
 #include "renderer/RenderStateStore.hpp"
 
+#include <array>
+#include <functional>
+#include <unordered_map>
+
 namespace Meridian {
 
 class VulkanContext;
@@ -16,6 +20,16 @@ public:
     void setRenderStateStore(RenderStateStore& renderStateStore) noexcept
     {
         m_renderStateStore = &renderStateStore;
+    }
+
+    void setRemoveVoxelCallback(std::function<void(std::array<int, 3>)> removeVoxel)
+    {
+        m_removeVoxel = std::move(removeVoxel);
+    }
+
+    void setPlaceVoxelCallback(std::function<void(std::array<int, 3>)> placeVoxel)
+    {
+        m_placeVoxel = std::move(placeVoxel);
     }
 
     bool init(VulkanContext& context) override;
@@ -34,7 +48,19 @@ private:
         float startAxisParameter{0.0F};
     };
 
+    struct LookedAtVoxelState {
+        bool valid{false};
+        bool hasPlacementTarget{false};
+        ChunkCoord coord{};
+        ChunkCoord placementCoord{};
+        VoxelMaterialId material{VoxelMaterialId::Air};
+    };
+
     void drawChunkWireframeOverlay();
+    void rebuildFrameChunkLookup();
+    void updateLookedAtVoxelState();
+    void drawCenterReticle();
+    void drawLookedAtVoxelOverlay();
     void drawLightGizmoOverlay();
     void clearActiveLightDrag() noexcept;
     [[nodiscard]] float residentChunkBlend() const noexcept;
@@ -44,6 +70,10 @@ private:
     RenderStateSnapshot m_renderStateSnapshot;
     bool m_chunkWireframeEnabled{false};
     LightGizmoDragState m_activeLightDrag;
+    LookedAtVoxelState m_lookedAtVoxel;
+    std::unordered_map<ChunkKey, const WorldChunkRenderData*> m_frameChunkLookup;
+    std::function<void(std::array<int, 3>)> m_removeVoxel;
+    std::function<void(std::array<int, 3>)> m_placeVoxel;
 };
 
 } // namespace Meridian

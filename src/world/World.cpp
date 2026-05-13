@@ -137,6 +137,12 @@ std::vector<WorldChunkRenderData> World::buildRenderData() const
     return m_snapshot.renderData;
 }
 
+std::vector<WorldChunkDebugData> World::buildChunkDebugData() const
+{
+    std::scoped_lock lock(m_snapshotMutex);
+    return m_snapshot.chunkDebugData;
+}
+
 void World::setStreamingCamera(const CameraRenderState& cameraState) noexcept
 {
     if (!m_initialised) {
@@ -146,6 +152,32 @@ void World::setStreamingCamera(const CameraRenderState& cameraState) noexcept
     {
         std::scoped_lock lock(m_commandMutex);
         m_pendingStreamingCamera = cameraState;
+    }
+    m_commandCondition.notify_one();
+}
+
+void World::setInfiniteChunkStreamingEnabled(bool enabled) noexcept
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingInfiniteChunkStreamingEnabled = enabled;
+    }
+    m_commandCondition.notify_one();
+}
+
+void World::setFixedChunkGridSize(int gridSize) noexcept
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingFixedChunkGridSize = gridSize;
     }
     m_commandCondition.notify_one();
 }
@@ -189,6 +221,35 @@ void World::requestTerrainSettings(TerrainHeightmapSettings settings)
     m_commandCondition.notify_one();
 }
 
+void World::requestRemoveVoxel(std::array<int, 3> voxelCoord)
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingVoxelRemovals.push_back(voxelCoord);
+    }
+    m_commandCondition.notify_one();
+}
+
+void World::requestPlaceVoxel(std::array<int, 3> voxelCoord, VoxelMaterialId material)
+{
+    if (!m_initialised) {
+        return;
+    }
+
+    {
+        std::scoped_lock lock(m_commandMutex);
+        m_pendingVoxelPlacements.push_back(WorldChunkManager::VoxelEditRequest{
+            .voxelCoord = voxelCoord,
+            .material = material,
+        });
+    }
+    m_commandCondition.notify_one();
+}
+
 void World::workerMain(std::promise<void> readySignal)
 {
     tracy::SetThreadName("World API Worker");
@@ -199,8 +260,12 @@ void World::workerMain(std::promise<void> readySignal)
         bool stopWorker = false;
         bool tickRequested = false;
         std::optional<TerrainHeightmapSettings> pendingTerrainSettings;
+        std::optional<bool> pendingInfiniteChunkStreamingEnabled;
+        std::optional<int> pendingFixedChunkGridSize;
         std::optional<CameraRenderState> pendingStreamingCamera;
         std::optional<float> pendingGenerationDistanceChunks;
+        std::vector<WorldChunkManager::VoxelEditRequest> pendingVoxelPlacements;
+        std::vector<std::array<int, 3>> pendingVoxelRemovals;
 
         {
             std::unique_lock lock(m_commandMutex);
@@ -208,8 +273,12 @@ void World::workerMain(std::promise<void> readySignal)
                 return m_stopWorker ||
                     m_tickRequested ||
                     m_pendingTerrainSettings.has_value() ||
+                    m_pendingInfiniteChunkStreamingEnabled.has_value() ||
+                    m_pendingFixedChunkGridSize.has_value() ||
                     m_pendingStreamingCamera.has_value() ||
-                    m_pendingGenerationDistanceChunks.has_value();
+                    m_pendingGenerationDistanceChunks.has_value() ||
+                        !m_pendingVoxelPlacements.empty() ||
+                    !m_pendingVoxelRemovals.empty();
             });
 
             stopWorker = m_stopWorker;
@@ -217,12 +286,26 @@ void World::workerMain(std::promise<void> readySignal)
             m_tickRequested = false;
             pendingTerrainSettings = m_pendingTerrainSettings;
             m_pendingTerrainSettings.reset();
+            pendingInfiniteChunkStreamingEnabled = m_pendingInfiniteChunkStreamingEnabled;
+            m_pendingInfiniteChunkStreamingEnabled.reset();
+            pendingFixedChunkGridSize = m_pendingFixedChunkGridSize;
+            m_pendingFixedChunkGridSize.reset();
             pendingStreamingCamera = m_pendingStreamingCamera;
             m_pendingStreamingCamera.reset();
             pendingGenerationDistanceChunks = m_pendingGenerationDistanceChunks;
             m_pendingGenerationDistanceChunks.reset();
+            pendingVoxelPlacements = std::move(m_pendingVoxelPlacements);
+            m_pendingVoxelPlacements.clear();
+            pendingVoxelRemovals = std::move(m_pendingVoxelRemovals);
+            m_pendingVoxelRemovals.clear();
         }
 
+        if (pendingInfiniteChunkStreamingEnabled.has_value() && m_chunkManager) {
+            m_chunkManager->setInfiniteChunkStreamingEnabled(*pendingInfiniteChunkStreamingEnabled);
+        }
+        if (pendingFixedChunkGridSize.has_value() && m_chunkManager) {
+            m_chunkManager->setFixedChunkGridSize(*pendingFixedChunkGridSize);
+        }
         if (pendingGenerationDistanceChunks.has_value() && m_chunkManager) {
             m_chunkManager->setChunkGenerationDistanceChunks(*pendingGenerationDistanceChunks);
         }
@@ -235,6 +318,14 @@ void World::workerMain(std::promise<void> readySignal)
             }
             if (m_chunkManager) {
                 m_chunkManager->rebuildActiveTerrain();
+            }
+        }
+        if (m_chunkManager) {
+            for (const WorldChunkManager::VoxelEditRequest& placement : pendingVoxelPlacements) {
+                m_chunkManager->requestPlaceVoxel(placement.voxelCoord, placement.material);
+            }
+            for (const std::array<int, 3>& voxelCoord : pendingVoxelRemovals) {
+                m_chunkManager->requestRemoveVoxel(voxelCoord);
             }
         }
         if ((tickRequested || pendingTerrainSettings.has_value()) && m_chunkManager) {
@@ -257,6 +348,7 @@ void World::publishSnapshot()
         snapshot.inFlightChunkCount = m_chunkManager->getInFlightChunkCount();
         snapshot.pendingChunkCount = m_chunkManager->getPendingChunkCount();
         snapshot.renderRevision = m_chunkManager->renderRevision();
+        snapshot.chunkDebugData = m_chunkManager->buildChunkDebugData();
         snapshot.renderData = m_chunkManager->buildRenderData();
     }
     if (m_heightmapGenerator) {

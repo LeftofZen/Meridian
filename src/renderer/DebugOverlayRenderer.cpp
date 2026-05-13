@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <iterator>
 #include <limits>
+#include <unordered_map>
 
 namespace Meridian {
 
@@ -227,8 +228,51 @@ void sanitizeLightingState(LightingRenderSnapshot& lighting) noexcept
     return range;
 }
 
+[[nodiscard]] const char* chunkDebugStateLabel(const WorldChunkDebugData& chunk) noexcept
+{
+    switch (chunk.state) {
+    case WorldChunkDebugState::Requested:
+        return "Queued";
+    case WorldChunkDebugState::LoadingFromDatabase:
+        return "Loading Cache";
+    case WorldChunkDebugState::Generating:
+        return "Generating";
+    case WorldChunkDebugState::Resident:
+        return chunk.hasRenderableContent ? "Generated" : "Generated Empty";
+    }
+
+    return "Unknown";
+}
+
+[[nodiscard]] bool chunkDebugStateVisible(
+    const WorldChunkDebugData& chunk,
+    bool showQueued,
+    bool showLoading,
+    bool showGenerating,
+    bool showGenerated) noexcept
+{
+    switch (chunk.state) {
+    case WorldChunkDebugState::Requested:
+        return showQueued;
+    case WorldChunkDebugState::LoadingFromDatabase:
+        return showLoading;
+    case WorldChunkDebugState::Generating:
+        return showGenerating;
+    case WorldChunkDebugState::Resident:
+        return showGenerated;
+    }
+
+    return false;
+}
+
 void drawTerrainMosaic(
     const std::vector<std::shared_ptr<const TerrainHeightmapTile>>& tiles,
+    const std::vector<WorldChunkDebugData>& chunkDebugData,
+    int selectedChunkSliceY,
+    bool showQueued,
+    bool showLoading,
+    bool showGenerating,
+    bool showGenerated,
     TerrainHeightmapPreviewChannel channel,
     const TerrainChannelRange& range,
     const CameraRenderState& camera)
@@ -238,33 +282,55 @@ void drawTerrainMosaic(
     constexpr float kPreferredChunkExtent = 96.0F;
     constexpr float kMinimumChunkExtent = 24.0F;
     constexpr float kCameraMarkerRadius = 5.0F;
+    constexpr float kLegendWidth = 184.0F;
+    constexpr float kLegendHeight = 136.0F;
+    const bool showHeightmapSamples = selectedChunkSliceY == 0;
+
+    std::unordered_map<ChunkKey, WorldChunkDebugData> sliceChunkLookup;
+    sliceChunkLookup.reserve(chunkDebugData.size());
+    std::unordered_map<ChunkKey, WorldChunkDebugData> visibleChunkLookup;
+    visibleChunkLookup.reserve(chunkDebugData.size());
+
+    for (const WorldChunkDebugData& chunk : chunkDebugData) {
+        if (chunk.coord.y != selectedChunkSliceY) {
+            continue;
+        }
+
+        const ChunkKey key = makeChunkKey(chunk.coord);
+        sliceChunkLookup.insert_or_assign(key, chunk);
+        if (chunkDebugStateVisible(
+                chunk,
+                showQueued,
+                showLoading,
+                showGenerating,
+                showGenerated)) {
+            visibleChunkLookup.insert_or_assign(key, chunk);
+        }
+    }
 
     int minimumChunkX = std::numeric_limits<int>::max();
     int maximumChunkX = std::numeric_limits<int>::min();
     int minimumChunkZ = std::numeric_limits<int>::max();
     int maximumChunkZ = std::numeric_limits<int>::min();
-    bool hasValidTile = false;
+    bool hasSliceChunk = false;
 
-    for (const std::shared_ptr<const TerrainHeightmapTile>& tile : tiles) {
-        if (!tile || tile->resolution == 0) {
-            continue;
-        }
+    for (const auto& [key, chunk] : sliceChunkLookup) {
+        (void)key;
 
-        const std::vector<float>* samples = terrainPreviewSamples(*tile, channel);
-        if (samples == nullptr || samples->size() !=
-                                      static_cast<std::size_t>(tile->resolution) * tile->resolution) {
-            continue;
-        }
-
-        minimumChunkX = std::min(minimumChunkX, tile->coord.x);
-        maximumChunkX = std::max(maximumChunkX, tile->coord.x);
-        minimumChunkZ = std::min(minimumChunkZ, tile->coord.z);
-        maximumChunkZ = std::max(maximumChunkZ, tile->coord.z);
-        hasValidTile = true;
+        minimumChunkX = std::min(minimumChunkX, chunk.coord.x);
+        maximumChunkX = std::max(maximumChunkX, chunk.coord.x);
+        minimumChunkZ = std::min(minimumChunkZ, chunk.coord.z);
+        maximumChunkZ = std::max(maximumChunkZ, chunk.coord.z);
+        hasSliceChunk = true;
     }
 
-    if (!hasValidTile) {
-        ImGui::TextDisabled("No cached %s samples are available.", terrainPreviewChannelLabel(channel));
+    if (!hasSliceChunk) {
+        ImGui::TextDisabled("No chunk activity is available on slice Y=%d.", selectedChunkSliceY);
+        return;
+    }
+
+    if (visibleChunkLookup.empty()) {
+        ImGui::TextDisabled("No visible chunk activity for the selected filters on slice Y=%d.", selectedChunkSliceY);
         return;
     }
 
@@ -292,6 +358,71 @@ void drawTerrainMosaic(
     ImDrawList* drawList = ImGui::GetWindowDrawList();
     drawList->AddRectFilled(canvasMin, canvasMax, IM_COL32(14, 16, 20, 255));
 
+    std::unordered_map<ChunkKey, const TerrainHeightmapTile*> tileLookup;
+    if (showHeightmapSamples) {
+        tileLookup.reserve(tiles.size());
+        for (const std::shared_ptr<const TerrainHeightmapTile>& tile : tiles) {
+            if (!tile || tile->resolution == 0) {
+                continue;
+            }
+
+            const std::vector<float>* samples = terrainPreviewSamples(*tile, channel);
+            if (samples == nullptr || samples->size() !=
+                                          static_cast<std::size_t>(tile->resolution) * tile->resolution) {
+                continue;
+            }
+
+            const ChunkKey tileKey = makeChunkKey(ChunkCoord{.x = tile->coord.x, .y = 0, .z = tile->coord.z});
+            if (visibleChunkLookup.find(tileKey) == visibleChunkLookup.end()) {
+                continue;
+            }
+
+            tileLookup.insert_or_assign(
+                tileKey,
+                tile.get());
+        }
+    }
+
+    const auto tileMinForCoord = [&](ChunkCoord coord) {
+        return ImVec2(
+            mosaicMin.x + static_cast<float>(coord.x - minimumChunkX) * chunkExtent,
+            mosaicMin.y + static_cast<float>(coord.z - minimumChunkZ) * chunkExtent);
+    };
+
+    const auto tileMaxForCoord = [&](ChunkCoord coord) {
+        const ImVec2 tileMin = tileMinForCoord(coord);
+        return ImVec2(tileMin.x + chunkExtent, tileMin.y + chunkExtent);
+    };
+
+    const auto chunkStatusColor = [](const WorldChunkDebugData& chunk) {
+        switch (chunk.state) {
+        case WorldChunkDebugState::Requested:
+            return IM_COL32(232, 76, 61, 255);
+        case WorldChunkDebugState::LoadingFromDatabase:
+            return IM_COL32(72, 152, 255, 255);
+        case WorldChunkDebugState::Generating:
+            return IM_COL32(246, 198, 66, 255);
+        case WorldChunkDebugState::Resident:
+            return chunk.hasRenderableContent
+                ? IM_COL32(84, 196, 98, 255)
+                : IM_COL32(156, 164, 176, 255);
+        default:
+            return IM_COL32(255, 255, 255, 255);
+        }
+    };
+
+    const auto drawLegendEntry = [&](ImVec2 position, ImU32 color, const char* label, int count) {
+        drawList->AddCircleFilled(ImVec2(position.x + 6.0F, position.y + 8.0F), 5.0F, color);
+        drawList->AddCircle(ImVec2(position.x + 6.0F, position.y + 8.0F), 6.0F, IM_COL32(16, 18, 20, 255));
+
+        char entryText[64]{};
+        std::snprintf(entryText, sizeof(entryText), "%s: %d", label, count);
+        drawList->AddText(
+            ImVec2(position.x + 18.0F, position.y),
+            IM_COL32(240, 240, 240, 224),
+            entryText);
+    };
+
     for (int gridX = 0; gridX <= chunkSpanX; ++gridX) {
         const float x = mosaicMin.x + static_cast<float>(gridX) * chunkExtent;
         drawList->AddLine(
@@ -308,51 +439,126 @@ void drawTerrainMosaic(
     }
 
     const float valueRange = std::max(range.maximum - range.minimum, 0.0001F);
-    for (const std::shared_ptr<const TerrainHeightmapTile>& tile : tiles) {
-        if (!tile || tile->resolution == 0) {
-            continue;
-        }
-
-        const std::vector<float>* samples = terrainPreviewSamples(*tile, channel);
-        if (samples == nullptr || samples->size() !=
-                                      static_cast<std::size_t>(tile->resolution) * tile->resolution) {
-            continue;
-        }
-
-        const float tileOriginX =
-            mosaicMin.x + static_cast<float>(tile->coord.x - minimumChunkX) * chunkExtent;
-        const float tileOriginY =
-            mosaicMin.y + static_cast<float>(tile->coord.z - minimumChunkZ) * chunkExtent;
-        const float sampleWidth = chunkExtent / static_cast<float>(tile->resolution);
-        const float sampleHeight = chunkExtent / static_cast<float>(tile->resolution);
-        const ImVec2 tileMin(tileOriginX, tileOriginY);
-        const ImVec2 tileMax(tileOriginX + chunkExtent, tileOriginY + chunkExtent);
-
-        for (std::uint32_t row = 0; row < tile->resolution; ++row) {
-            for (std::uint32_t column = 0; column < tile->resolution; ++column) {
-                const std::size_t sampleIndex =
-                    static_cast<std::size_t>(row) * tile->resolution + column;
-                const float normalizedValue = ((*samples)[sampleIndex] - range.minimum) / valueRange;
-                const ImVec2 sampleMin(
-                    tileOriginX + static_cast<float>(column) * sampleWidth,
-                    tileOriginY + static_cast<float>(row) * sampleHeight);
-                const ImVec2 sampleMax(sampleMin.x + sampleWidth, sampleMin.y + sampleHeight);
-                drawList->AddRectFilled(
-                    sampleMin,
-                    sampleMax,
-                    makeTerrainPreviewColor(normalizedValue, channel));
+    if (showHeightmapSamples) {
+        for (const auto& [key, tile] : tileLookup) {
+            (void)key;
+            if (tile == nullptr || tile->resolution == 0) {
+                continue;
             }
+
+            const std::vector<float>* samples = terrainPreviewSamples(*tile, channel);
+            if (samples == nullptr || samples->size() !=
+                                          static_cast<std::size_t>(tile->resolution) * tile->resolution) {
+                continue;
+            }
+
+            const ImVec2 tileMin = tileMinForCoord(tile->coord);
+            const ImVec2 tileMax = tileMaxForCoord(tile->coord);
+            const float tileOriginX = tileMin.x;
+            const float tileOriginY = tileMin.y;
+            const float sampleWidth = chunkExtent / static_cast<float>(tile->resolution);
+            const float sampleHeight = chunkExtent / static_cast<float>(tile->resolution);
+
+            for (std::uint32_t row = 0; row < tile->resolution; ++row) {
+                for (std::uint32_t column = 0; column < tile->resolution; ++column) {
+                    const std::size_t sampleIndex =
+                        static_cast<std::size_t>(row) * tile->resolution + column;
+                    const float normalizedValue = ((*samples)[sampleIndex] - range.minimum) / valueRange;
+                    const ImVec2 sampleMin(
+                        tileOriginX + static_cast<float>(column) * sampleWidth,
+                        tileOriginY + static_cast<float>(row) * sampleHeight);
+                    const ImVec2 sampleMax(sampleMin.x + sampleWidth, sampleMin.y + sampleHeight);
+                    drawList->AddRectFilled(
+                        sampleMin,
+                        sampleMax,
+                        makeTerrainPreviewColor(normalizedValue, channel));
+                }
+            }
+
+            drawList->AddRect(tileMin, tileMax, IM_COL32(255, 255, 255, 72));
+
+            char label[32]{};
+            std::snprintf(label, sizeof(label), "(%d, %d)", tile->coord.x, tile->coord.z);
+            drawList->AddText(
+                ImVec2(tileMin.x + 16.0F, tileMin.y + 4.0F),
+                IM_COL32(255, 255, 255, 196),
+                label);
         }
-
-        drawList->AddRect(tileMin, tileMax, IM_COL32(255, 255, 255, 72));
-
-        char label[32]{};
-        std::snprintf(label, sizeof(label), "(%d, %d)", tile->coord.x, tile->coord.z);
-        drawList->AddText(
-            ImVec2(tileMin.x + 4.0F, tileMin.y + 4.0F),
-            IM_COL32(255, 255, 255, 196),
-            label);
     }
+
+    for (const auto& [key, chunk] : visibleChunkLookup) {
+        (void)key;
+        const ImVec2 tileMin = tileMinForCoord(chunk.coord);
+        const ImVec2 badgeCenter(tileMin.x + 8.0F, tileMin.y + 8.0F);
+        drawList->AddCircleFilled(badgeCenter, 4.5F, chunkStatusColor(chunk));
+        drawList->AddCircle(badgeCenter, 5.5F, IM_COL32(18, 20, 24, 255), 0, 1.25F);
+    }
+
+    int queuedCount = 0;
+    int loadingCount = 0;
+    int generatingCount = 0;
+    int generatedCount = 0;
+    int generatedEmptyCount = 0;
+    for (const auto& [key, chunk] : visibleChunkLookup) {
+        (void)key;
+        switch (chunk.state) {
+        case WorldChunkDebugState::Requested:
+            ++queuedCount;
+            break;
+        case WorldChunkDebugState::LoadingFromDatabase:
+            ++loadingCount;
+            break;
+        case WorldChunkDebugState::Generating:
+            ++generatingCount;
+            break;
+        case WorldChunkDebugState::Resident:
+            if (chunk.hasRenderableContent) {
+                ++generatedCount;
+            } else {
+                ++generatedEmptyCount;
+            }
+            break;
+        }
+    }
+    const int totalVisibleCells = chunkSpanX * chunkSpanZ;
+    const int notGeneratedCount = std::max(
+        0,
+        totalVisibleCells - static_cast<int>(sliceChunkLookup.size()));
+
+    const ImVec2 legendMin(canvasMax.x - kLegendWidth - 10.0F, canvasMin.y + 10.0F);
+    const ImVec2 legendMax(legendMin.x + kLegendWidth, legendMin.y + kLegendHeight);
+    drawList->AddRectFilled(legendMin, legendMax, IM_COL32(10, 12, 16, 232), 8.0F);
+    drawList->AddRect(legendMin, legendMax, IM_COL32(255, 255, 255, 40), 8.0F);
+    drawList->AddText(
+        ImVec2(legendMin.x + 10.0F, legendMin.y + 8.0F),
+        IM_COL32(255, 255, 255, 224),
+        "Chunk States");
+    drawLegendEntry(ImVec2(legendMin.x + 10.0F, legendMin.y + 28.0F), IM_COL32(20, 20, 20, 255), "Not Generated", notGeneratedCount);
+    drawLegendEntry(
+        ImVec2(legendMin.x + 10.0F, legendMin.y + 46.0F),
+        chunkStatusColor(WorldChunkDebugData{.state = WorldChunkDebugState::Requested}),
+        "Queued",
+        queuedCount);
+    drawLegendEntry(
+        ImVec2(legendMin.x + 10.0F, legendMin.y + 64.0F),
+        chunkStatusColor(WorldChunkDebugData{.state = WorldChunkDebugState::LoadingFromDatabase}),
+        "Loading",
+        loadingCount);
+    drawLegendEntry(
+        ImVec2(legendMin.x + 10.0F, legendMin.y + 82.0F),
+        chunkStatusColor(WorldChunkDebugData{.state = WorldChunkDebugState::Generating}),
+        "Generating",
+        generatingCount);
+    drawLegendEntry(
+        ImVec2(legendMin.x + 10.0F, legendMin.y + 100.0F),
+        chunkStatusColor(WorldChunkDebugData{.state = WorldChunkDebugState::Resident, .hasRenderableContent = true}),
+        "Generated",
+        generatedCount);
+    drawLegendEntry(
+        ImVec2(legendMin.x + 10.0F, legendMin.y + 118.0F),
+        chunkStatusColor(WorldChunkDebugData{.state = WorldChunkDebugState::Resident, .hasRenderableContent = false}),
+        "Generated Empty",
+        generatedEmptyCount);
 
     const float cameraChunkX = camera.position[0] / static_cast<float>(kWorldChunkSize);
     const float cameraChunkZ = camera.position[2] / static_cast<float>(kWorldChunkSize);
@@ -371,6 +577,56 @@ void drawTerrainMosaic(
             ImVec2(cameraMarker.x + 8.0F, cameraMarker.y - 18.0F),
             IM_COL32(255, 220, 220, 255),
             "Camera");
+    }
+
+    const ImVec2 mousePosition = ImGui::GetIO().MousePos;
+    const bool mouseInsideMosaic =
+        mousePosition.x >= mosaicMin.x &&
+        mousePosition.x < mosaicMin.x + chunkExtent * static_cast<float>(chunkSpanX) &&
+        mousePosition.y >= mosaicMin.y &&
+        mousePosition.y < mosaicMin.y + chunkExtent * static_cast<float>(chunkSpanZ);
+    if (ImGui::IsItemHovered() && mouseInsideMosaic) {
+        const int hoverColumn = std::clamp(
+            static_cast<int>((mousePosition.x - mosaicMin.x) / chunkExtent),
+            0,
+            chunkSpanX - 1);
+        const int hoverRow = std::clamp(
+            static_cast<int>((mousePosition.y - mosaicMin.y) / chunkExtent),
+            0,
+            chunkSpanZ - 1);
+        const ChunkCoord hoveredCoord{
+            .x = minimumChunkX + hoverColumn,
+            .y = selectedChunkSliceY,
+            .z = minimumChunkZ + hoverRow,
+        };
+        const ChunkKey hoveredKey = makeChunkKey(hoveredCoord);
+        const auto chunkStateIt = sliceChunkLookup.find(hoveredKey);
+        const bool isFilteredOut =
+            chunkStateIt != sliceChunkLookup.end() &&
+            visibleChunkLookup.find(hoveredKey) == visibleChunkLookup.end();
+        const bool hasHeightmapTile =
+            tileLookup.find(makeChunkKey(ChunkCoord{
+                .x = hoveredCoord.x,
+                .y = 0,
+                .z = hoveredCoord.z,
+            })) != tileLookup.end();
+
+        ImGui::BeginTooltip();
+        ImGui::Text("Chunk (%d, %d, %d)", hoveredCoord.x, hoveredCoord.y, hoveredCoord.z);
+        ImGui::Text(
+            "State: %s",
+            chunkStateIt != sliceChunkLookup.end()
+                ? chunkDebugStateLabel(chunkStateIt->second)
+                : "Not Generated");
+        if (isFilteredOut) {
+            ImGui::TextUnformatted("Filtered out by current state filter");
+        }
+        if (showHeightmapSamples) {
+            ImGui::Text("Heightmap: %s", hasHeightmapTile ? "Cached" : "Unavailable");
+        } else {
+            ImGui::TextUnformatted("Heightmap: Surface-only preview");
+        }
+        ImGui::EndTooltip();
     }
 
     drawList->AddRect(canvasMin, canvasMax, IM_COL32(255, 255, 255, 48));
@@ -607,6 +863,164 @@ void DebugOverlayRenderer::buildRenderingWindow()
                 kDenoiserDebugViewLabels[denoiserDebugView])) {
             m_pathTracerSettings->denoiserDebugView = denoiserDebugView;
             m_pathTracerSettings->clamp();
+        }
+
+        ImGui::Spacing();
+        if (ImGui::CollapsingHeader("Water", ImGuiTreeNodeFlags_DefaultOpen)) {
+            const PathTracerSettings defaultPathTracerSettings{};
+            if (ImGui::Button("Reset Water Defaults")) {
+                m_pathTracerSettings->waterSurfaceRoughness =
+                    defaultPathTracerSettings.waterSurfaceRoughness;
+                m_pathTracerSettings->waterDiffuseWeight =
+                    defaultPathTracerSettings.waterDiffuseWeight;
+                m_pathTracerSettings->waterRefractiveIndex =
+                    defaultPathTracerSettings.waterRefractiveIndex;
+                m_pathTracerSettings->waterAbsorptionScale =
+                    defaultPathTracerSettings.waterAbsorptionScale;
+                m_pathTracerSettings->waterMaxSpecularEvents =
+                    defaultPathTracerSettings.waterMaxSpecularEvents;
+                m_pathTracerSettings->waterAbsorptionCoefficients =
+                    defaultPathTracerSettings.waterAbsorptionCoefficients;
+                m_pathTracerSettings->waterReflectionTint =
+                    defaultPathTracerSettings.waterReflectionTint;
+                m_pathTracerSettings->waterTransmissionTint =
+                    defaultPathTracerSettings.waterTransmissionTint;
+                m_pathTracerSettings->waterUnderwaterLightBoost =
+                    defaultPathTracerSettings.waterUnderwaterLightBoost;
+                m_pathTracerSettings->waterCausticStrength =
+                    defaultPathTracerSettings.waterCausticStrength;
+                m_pathTracerSettings->waterCausticScale =
+                    defaultPathTracerSettings.waterCausticScale;
+                m_pathTracerSettings->waterCausticSharpness =
+                    defaultPathTracerSettings.waterCausticSharpness;
+                m_pathTracerSettings->clamp();
+            }
+            ImGui::SameLine();
+            ImGui::TextDisabled("Restore the built-in water tuning baseline");
+
+            if (ImGui::TreeNodeEx("Surface", ImGuiTreeNodeFlags_DefaultOpen)) {
+                int waterMaxSpecularEvents = m_pathTracerSettings->waterMaxSpecularEvents;
+                if (ImGui::SliderInt("Interface Events", &waterMaxSpecularEvents, 1, 2)) {
+                    m_pathTracerSettings->waterMaxSpecularEvents = waterMaxSpecularEvents;
+                    m_pathTracerSettings->clamp();
+                }
+
+                if (ImGui::SliderFloat(
+                        "Roughness",
+                        &m_pathTracerSettings->waterSurfaceRoughness,
+                        0.0F,
+                        1.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                if (ImGui::SliderFloat(
+                        "Diffuse Weight",
+                        &m_pathTracerSettings->waterDiffuseWeight,
+                        0.0F,
+                        1.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNodeEx("Lighting", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (ImGui::SliderFloat(
+                        "Underwater Sun Boost",
+                        &m_pathTracerSettings->waterUnderwaterLightBoost,
+                        0.0F,
+                        8.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                if (ImGui::SliderFloat(
+                        "Caustic Strength",
+                        &m_pathTracerSettings->waterCausticStrength,
+                        0.0F,
+                        4.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                if (ImGui::SliderFloat(
+                        "Caustic Scale",
+                        &m_pathTracerSettings->waterCausticScale,
+                        0.0F,
+                        2.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                if (ImGui::SliderFloat(
+                        "Caustic Sharpness",
+                        &m_pathTracerSettings->waterCausticSharpness,
+                        1.0F,
+                        32.0F,
+                        "%.2f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNodeEx("Transmission", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (ImGui::SliderFloat(
+                        "Refractive Index",
+                        &m_pathTracerSettings->waterRefractiveIndex,
+                        1.0F,
+                        2.5F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                if (ImGui::DragFloat3(
+                        "Reflection Tint",
+                        m_pathTracerSettings->waterReflectionTint.data(),
+                        0.01F,
+                        0.0F,
+                        4.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                if (ImGui::DragFloat3(
+                        "Transmission Tint",
+                        m_pathTracerSettings->waterTransmissionTint.data(),
+                        0.01F,
+                        0.0F,
+                        4.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                ImGui::TreePop();
+            }
+
+            if (ImGui::TreeNodeEx("Absorption", ImGuiTreeNodeFlags_DefaultOpen)) {
+                if (ImGui::SliderFloat(
+                        "Strength",
+                        &m_pathTracerSettings->waterAbsorptionScale,
+                        0.0F,
+                        4.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                if (ImGui::DragFloat3(
+                        "Coefficients",
+                        m_pathTracerSettings->waterAbsorptionCoefficients.data(),
+                        0.005F,
+                        0.0F,
+                        4.0F,
+                        "%.3f")) {
+                    m_pathTracerSettings->clamp();
+                }
+
+                ImGui::TreePop();
+            }
         }
 
         ImGui::Spacing();
@@ -992,14 +1406,14 @@ void DebugOverlayRenderer::buildTerrainWindow()
         changed |= ImGui::SliderFloat(
             "Min Height",
             &terrainSettings.minWorldHeight,
-            -128.0F,
+            -512.0F,
             0.0F,
             "%.1f");
         changed |= ImGui::SliderFloat(
             "Max Height",
             &terrainSettings.maxWorldHeight,
             1.0F,
-            192.0F,
+            512.0F,
             "%.1f");
 
         if (changed) {
@@ -1036,18 +1450,78 @@ void DebugOverlayRenderer::buildTerrainHeightmapViewer()
         return;
     }
 
-    if (!m_getTerrainHeightmapTiles) {
-        ImGui::TextDisabled("Heightmap debug feed unavailable.");
+    std::vector<std::shared_ptr<const TerrainHeightmapTile>> tiles;
+    if (m_getTerrainHeightmapTiles) {
+        tiles = m_getTerrainHeightmapTiles();
+    } else {
+        ImGui::TextDisabled("Heightmap debug feed unavailable; showing chunk state only.");
+    }
+
+    const std::vector<WorldChunkDebugData>& chunkDebugData = m_renderStateSnapshot.world.chunkDebugData;
+    if (tiles.empty() && chunkDebugData.empty()) {
+        ImGui::TextDisabled("No cached terrain heightmaps or chunk activity available yet.");
         return;
     }
 
-    std::vector<std::shared_ptr<const TerrainHeightmapTile>> tiles = m_getTerrainHeightmapTiles();
-    if (tiles.empty()) {
-        ImGui::TextDisabled("No cached terrain heightmaps yet.");
-        return;
+    int minimumSliceY = 0;
+    int maximumSliceY = 0;
+    for (const WorldChunkDebugData& chunk : chunkDebugData) {
+        minimumSliceY = std::min(minimumSliceY, chunk.coord.y);
+        maximumSliceY = std::max(maximumSliceY, chunk.coord.y);
     }
 
-    ImGui::TextDisabled("Showing cached pre-voxelization chunk tiles stitched in chunk-space.");
+    const int cameraChunkY = static_cast<int>(std::floor(
+        m_renderStateSnapshot.camera.position[1] / static_cast<float>(kWorldChunkSize)));
+    minimumSliceY = std::min(minimumSliceY, cameraChunkY);
+    maximumSliceY = std::max(maximumSliceY, cameraChunkY);
+
+    int selectedSliceY = m_terrainChunkSliceY;
+    if (ImGui::SliderInt("Chunk Slice Y", &selectedSliceY, minimumSliceY, maximumSliceY, "%d")) {
+        m_terrainChunkSliceY = selectedSliceY;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Camera Slice")) {
+        m_terrainChunkSliceY = cameraChunkY;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Surface")) {
+        m_terrainChunkSliceY = 0;
+    }
+
+    ImGui::TextDisabled("Active chunk slices: %d .. %d", minimumSliceY, maximumSliceY);
+    if (m_terrainChunkSliceY == 0) {
+        ImGui::TextDisabled("Showing cached pre-voxelization chunk tiles stitched in chunk-space.");
+    } else {
+        ImGui::TextDisabled("Non-surface slices show chunk states only; missing cells remain black.");
+    }
+    ImGui::TextDisabled(
+        "Badges: red queued, yellow generating, blue loading cache, green generated, gray generated-empty.");
+
+    if (ImGui::Button("All States")) {
+        m_showQueuedChunks = true;
+        m_showLoadingChunks = true;
+        m_showGeneratingChunks = true;
+        m_showGeneratedChunks = true;
+    }
+    ImGui::SameLine();
+    if (ImGui::Button("Active Only")) {
+        m_showQueuedChunks = true;
+        m_showLoadingChunks = true;
+        m_showGeneratingChunks = true;
+        m_showGeneratedChunks = false;
+    }
+
+    ImGui::Checkbox("Queued", &m_showQueuedChunks);
+    ImGui::SameLine();
+    ImGui::Checkbox("Loading", &m_showLoadingChunks);
+    ImGui::SameLine();
+    ImGui::Checkbox("Generating", &m_showGeneratingChunks);
+    ImGui::SameLine();
+    ImGui::Checkbox("Generated", &m_showGeneratedChunks);
+
+    if (!m_showQueuedChunks && !m_showLoadingChunks && !m_showGeneratingChunks && !m_showGeneratedChunks) {
+        ImGui::TextDisabled("Enable at least one state filter to show chunk activity.");
+    }
 
     int selectedChannelIndex = m_terrainHeightmapPreviewChannel;
     if (ImGui::RadioButton("Height", &selectedChannelIndex, 0)) {
@@ -1070,8 +1544,18 @@ void DebugOverlayRenderer::buildTerrainHeightmapViewer()
         terrainPreviewChannelFromIndex(m_terrainHeightmapPreviewChannel);
     const TerrainChannelRange channelRange = computeTerrainChannelRange(tiles, channel);
 
-    drawTerrainMosaic(tiles, channel, channelRange, m_renderStateSnapshot.camera);
-    if (channelRange.hasSamples) {
+    drawTerrainMosaic(
+        tiles,
+        chunkDebugData,
+        m_terrainChunkSliceY,
+        m_showQueuedChunks,
+        m_showLoadingChunks,
+        m_showGeneratingChunks,
+        m_showGeneratedChunks,
+        channel,
+        channelRange,
+        m_renderStateSnapshot.camera);
+    if (m_terrainChunkSliceY == 0 && channelRange.hasSamples) {
         ImGui::Text(
             "%s range: %.3f .. %.3f %s",
             terrainPreviewChannelLabel(channel),

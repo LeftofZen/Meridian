@@ -26,10 +26,13 @@ struct WorldRenderSnapshot {
     std::size_t pendingChunkCount{0};
     std::size_t uploadedOctreeNodeCount{0};
     std::uint64_t revision{0};
+    std::vector<WorldChunkDebugData> chunkDebugData;
     std::vector<WorldChunkRenderData> chunks;
 };
 
 struct WorldRenderSettingsSnapshot {
+    bool infiniteChunkStreamingEnabled{false};
+    int fixedChunkGridSize{3};
     float chunkGenerationDistanceChunks{8.0F};
     std::uint64_t revision{0};
 };
@@ -80,6 +83,22 @@ public:
         std::size_t inFlightChunkCount,
         std::size_t pendingChunkCount,
         std::uint64_t revision,
+        std::vector<WorldChunkDebugData> chunkDebugData)
+    {
+        std::scoped_lock lock(m_mutex);
+        m_snapshot.world.residentChunkCount = residentChunkCount;
+        m_snapshot.world.inFlightChunkCount = inFlightChunkCount;
+        m_snapshot.world.pendingChunkCount = pendingChunkCount;
+        m_snapshot.world.revision = revision;
+        m_snapshot.world.chunkDebugData = std::move(chunkDebugData);
+    }
+
+    void updateWorldStats(
+        std::size_t residentChunkCount,
+        std::size_t inFlightChunkCount,
+        std::size_t pendingChunkCount,
+        std::uint64_t revision,
+        std::vector<WorldChunkDebugData> chunkDebugData,
         std::vector<WorldChunkRenderData> chunks)
     {
         std::scoped_lock lock(m_mutex);
@@ -87,6 +106,7 @@ public:
         m_snapshot.world.inFlightChunkCount = inFlightChunkCount;
         m_snapshot.world.pendingChunkCount = pendingChunkCount;
         m_snapshot.world.revision = revision;
+        m_snapshot.world.chunkDebugData = std::move(chunkDebugData);
         m_snapshot.world.uploadedOctreeNodeCount = 0;
         for (const WorldChunkRenderData& chunk : chunks) {
             m_snapshot.world.uploadedOctreeNodeCount += chunk.octreeNodeCount();
@@ -121,10 +141,49 @@ public:
         ++m_snapshot.worldRenderSettings.revision;
     }
 
+    void setInfiniteChunkStreamingEnabled(bool enabled)
+    {
+        std::scoped_lock lock(m_mutex);
+        if (m_snapshot.worldRenderSettings.infiniteChunkStreamingEnabled == enabled) {
+            return;
+        }
+
+        m_snapshot.worldRenderSettings.infiniteChunkStreamingEnabled = enabled;
+        ++m_snapshot.worldRenderSettings.revision;
+    }
+
+    void setFixedChunkGridSize(int gridSize)
+    {
+        std::scoped_lock lock(m_mutex);
+        int clampedGridSize = std::clamp(gridSize, 1, 65);
+        if ((clampedGridSize % 2) == 0) {
+            clampedGridSize = std::min(clampedGridSize + 1, 65);
+        }
+
+        if (m_snapshot.worldRenderSettings.fixedChunkGridSize == clampedGridSize) {
+            return;
+        }
+
+        m_snapshot.worldRenderSettings.fixedChunkGridSize = clampedGridSize;
+        ++m_snapshot.worldRenderSettings.revision;
+    }
+
     [[nodiscard]] float worldChunkGenerationDistanceChunks() const
     {
         std::scoped_lock lock(m_mutex);
         return m_snapshot.worldRenderSettings.chunkGenerationDistanceChunks;
+    }
+
+    [[nodiscard]] bool infiniteChunkStreamingEnabled() const
+    {
+        std::scoped_lock lock(m_mutex);
+        return m_snapshot.worldRenderSettings.infiniteChunkStreamingEnabled;
+    }
+
+    [[nodiscard]] int fixedChunkGridSize() const
+    {
+        std::scoped_lock lock(m_mutex);
+        return m_snapshot.worldRenderSettings.fixedChunkGridSize;
     }
 
     [[nodiscard]] RenderStateSnapshot snapshot() const

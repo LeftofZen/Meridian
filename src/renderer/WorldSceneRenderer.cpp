@@ -12,6 +12,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <optional>
 #include <unordered_map>
 
 namespace Meridian {
@@ -22,6 +23,7 @@ constexpr float kMinProjectionAspectRatio = 0.01F;
 constexpr float kMinProjectionVerticalFovDegrees = 1.0F;
 constexpr float kMinProjectionNearPlane = 0.01F;
 constexpr float kWireframeTerrainProbeOffset = 0.15F;
+constexpr float kLookedAtVoxelMaxDistanceMeters = 128.0F;
 constexpr std::uint32_t kPackedNodeWordCount = 9U;
 constexpr float kPi = 3.14159265F;
 constexpr float kLightGizmoAxisLengthMin = 3.5F;
@@ -273,6 +275,228 @@ void storeVec3(std::array<float, 3>& target, Vec3 value) noexcept
     return isPointSolidInChunk(*chunkIt->second, worldPoint);
 }
 
+[[nodiscard]] std::optional<VoxelMaterialId> voxelMaterialAtPoint(
+    const std::unordered_map<ChunkKey, const WorldChunkRenderData*>& chunkLookup,
+    Vec3 worldPoint) noexcept
+{
+    const ChunkCoord chunkCoord{
+        .x = worldToChunkCoord(worldPoint.x, kWorldChunkSize),
+        .y = worldToChunkCoord(worldPoint.y, kWorldChunkSize),
+        .z = worldToChunkCoord(worldPoint.z, kWorldChunkSize),
+    };
+    const auto chunkIt = chunkLookup.find(makeChunkKey(chunkCoord));
+    if (chunkIt == chunkLookup.end() || chunkIt->second == nullptr) {
+        return std::nullopt;
+    }
+
+    const WorldChunkRenderData& chunk = *chunkIt->second;
+    if (chunk.packedOctreeNodes == nullptr || chunk.packedOctreeNodes->empty()) {
+        return std::nullopt;
+    }
+
+    const float chunkExtent = static_cast<float>(chunk.voxelResolution);
+    const Vec3 chunkMin{
+        static_cast<float>(chunk.coord.x * static_cast<int>(chunk.voxelResolution)),
+        static_cast<float>(chunk.coord.y * static_cast<int>(chunk.voxelResolution)),
+        static_cast<float>(chunk.coord.z * static_cast<int>(chunk.voxelResolution)),
+    };
+    const Vec3 localPoint = subtract(worldPoint, chunkMin);
+    if (localPoint.x < 0.0F || localPoint.y < 0.0F || localPoint.z < 0.0F ||
+        localPoint.x >= chunkExtent || localPoint.y >= chunkExtent || localPoint.z >= chunkExtent) {
+        return std::nullopt;
+    }
+
+    const std::vector<std::uint32_t>& packedNodes = *chunk.packedOctreeNodes;
+    const std::uint32_t nodeCount = static_cast<std::uint32_t>(packedNodes.size() / kPackedNodeWordCount);
+    if (nodeCount == 0U) {
+        return std::nullopt;
+    }
+
+    float nodeMinX = 0.0F;
+    float nodeMinY = 0.0F;
+    float nodeMinZ = 0.0F;
+    float nodeExtent = chunkExtent;
+    std::uint32_t nodeIndex = nodeCount - 1U;
+
+    for (;;) {
+        if (nodeIsLeaf(packedNodes, nodeIndex)) {
+            const VoxelMaterialId material = static_cast<VoxelMaterialId>(nodeMaterialId(packedNodes, nodeIndex));
+            return material == VoxelMaterialId::Air ? std::nullopt : std::optional<VoxelMaterialId>{material};
+        }
+
+        nodeExtent *= 0.5F;
+        const bool highX = localPoint.x >= nodeMinX + nodeExtent;
+        const bool highY = localPoint.y >= nodeMinY + nodeExtent;
+        const bool highZ = localPoint.z >= nodeMinZ + nodeExtent;
+        const std::uint32_t childIndex =
+            (highX ? 1U : 0U) |
+            (highY ? 2U : 0U) |
+            (highZ ? 4U : 0U);
+
+        if ((nodeChildMask(packedNodes, nodeIndex) & (1U << childIndex)) == 0U) {
+            return std::nullopt;
+        }
+
+        nodeIndex = nodeChildIndex(packedNodes, nodeIndex, childIndex);
+        if (nodeIndex == SparseVoxelOctree::kInvalidChildIndex) {
+            return std::nullopt;
+        }
+
+        if (highX) {
+            nodeMinX += nodeExtent;
+        }
+        if (highY) {
+            nodeMinY += nodeExtent;
+        }
+        if (highZ) {
+            nodeMinZ += nodeExtent;
+        }
+    }
+}
+
+[[nodiscard]] bool isVoxelSolid(
+    const std::unordered_map<ChunkKey, const WorldChunkRenderData*>& chunkLookup,
+    ChunkCoord voxelCoord) noexcept
+{
+    return voxelMaterialAtPoint(
+               chunkLookup,
+               Vec3{
+                   static_cast<float>(voxelCoord.x) + 0.5F,
+                   static_cast<float>(voxelCoord.y) + 0.5F,
+                   static_cast<float>(voxelCoord.z) + 0.5F,
+               })
+        .has_value();
+}
+
+[[nodiscard]] bool raycastSolidVoxel(
+    const std::unordered_map<ChunkKey, const WorldChunkRenderData*>& chunkLookup,
+    const Ray3& ray,
+    float maxDistance,
+    ChunkCoord& outVoxel,
+    VoxelMaterialId& outMaterial,
+    ChunkCoord* outPlacementVoxel) noexcept
+{
+    if (length(ray.direction) <= 0.0001F) {
+        return false;
+    }
+
+    ChunkCoord voxel{
+        .x = static_cast<int>(std::floor(ray.origin.x)),
+        .y = static_cast<int>(std::floor(ray.origin.y)),
+        .z = static_cast<int>(std::floor(ray.origin.z)),
+    };
+    if (std::optional<VoxelMaterialId> material = voxelMaterialAtPoint(
+            chunkLookup,
+            Vec3{
+                static_cast<float>(voxel.x) + 0.5F,
+                static_cast<float>(voxel.y) + 0.5F,
+                static_cast<float>(voxel.z) + 0.5F,
+            });
+        material.has_value()) {
+        outVoxel = voxel;
+        outMaterial = *material;
+        if (outPlacementVoxel != nullptr) {
+            *outPlacementVoxel = voxel;
+        }
+        return true;
+    }
+
+    ChunkCoord previousVoxel = voxel;
+
+    const int stepX = (ray.direction.x > 0.0F) ? 1 : (ray.direction.x < 0.0F ? -1 : 0);
+    const int stepY = (ray.direction.y > 0.0F) ? 1 : (ray.direction.y < 0.0F ? -1 : 0);
+    const int stepZ = (ray.direction.z > 0.0F) ? 1 : (ray.direction.z < 0.0F ? -1 : 0);
+
+    const auto setupAxis = [](float origin, float direction, int step, float& outTMax, float& outTDelta) {
+        if (step == 0) {
+            outTMax = std::numeric_limits<float>::infinity();
+            outTDelta = std::numeric_limits<float>::infinity();
+            return;
+        }
+
+        const float boundary = step > 0 ? std::floor(origin) + 1.0F : std::floor(origin);
+        outTMax = (boundary - origin) / direction;
+        if (outTMax < 0.0F) {
+            outTMax = 0.0F;
+        }
+        outTDelta = std::abs(1.0F / direction);
+    };
+
+    float tMaxX = 0.0F;
+    float tMaxY = 0.0F;
+    float tMaxZ = 0.0F;
+    float tDeltaX = 0.0F;
+    float tDeltaY = 0.0F;
+    float tDeltaZ = 0.0F;
+    setupAxis(ray.origin.x, ray.direction.x, stepX, tMaxX, tDeltaX);
+    setupAxis(ray.origin.y, ray.direction.y, stepY, tMaxY, tDeltaY);
+    setupAxis(ray.origin.z, ray.direction.z, stepZ, tMaxZ, tDeltaZ);
+
+    float traveled = 0.0F;
+    while (traveled <= maxDistance) {
+        previousVoxel = voxel;
+        if (tMaxX <= tMaxY && tMaxX <= tMaxZ) {
+            traveled = tMaxX;
+            voxel.x += stepX;
+            tMaxX += tDeltaX;
+        } else if (tMaxY <= tMaxX && tMaxY <= tMaxZ) {
+            traveled = tMaxY;
+            voxel.y += stepY;
+            tMaxY += tDeltaY;
+        } else {
+            traveled = tMaxZ;
+            voxel.z += stepZ;
+            tMaxZ += tDeltaZ;
+        }
+
+        if (traveled > maxDistance) {
+            break;
+        }
+
+        if (std::optional<VoxelMaterialId> material = voxelMaterialAtPoint(
+                chunkLookup,
+                Vec3{
+                    static_cast<float>(voxel.x) + 0.5F,
+                    static_cast<float>(voxel.y) + 0.5F,
+                    static_cast<float>(voxel.z) + 0.5F,
+                });
+            material.has_value()) {
+            outVoxel = voxel;
+            outMaterial = *material;
+            if (outPlacementVoxel != nullptr) {
+                *outPlacementVoxel = previousVoxel;
+            }
+            return true;
+        }
+    }
+
+    return false;
+}
+
+[[nodiscard]] const char* voxelMaterialLabel(VoxelMaterialId material) noexcept
+{
+    switch (material) {
+    case VoxelMaterialId::Air:
+        return "Air";
+    case VoxelMaterialId::Grass:
+        return "Grass";
+    case VoxelMaterialId::Stone:
+        return "Stone";
+    case VoxelMaterialId::Dirt:
+        return "Dirt";
+    case VoxelMaterialId::Sand:
+        return "Sand";
+    case VoxelMaterialId::Snow:
+        return "Snow";
+    case VoxelMaterialId::Forest:
+        return "Forest";
+    case VoxelMaterialId::Water:
+        return "Water";
+    }
+
+    return "Unknown";
+}
+
 struct CameraBasis {
     Vec3 position;
     Vec3 forward;
@@ -519,6 +743,8 @@ bool WorldSceneRenderer::init(VulkanContext& context)
 void WorldSceneRenderer::shutdown()
 {
     m_context = nullptr;
+    m_lookedAtVoxel = LookedAtVoxelState{};
+    m_frameChunkLookup.clear();
     clearActiveLightDrag();
 }
 
@@ -528,6 +754,26 @@ void WorldSceneRenderer::handleEvent(const SDL_Event& event)
         event.key.scancode == SDL_SCANCODE_F4 &&
         !event.key.repeat) {
         m_chunkWireframeEnabled = !m_chunkWireframeEnabled;
+    }
+
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN &&
+        m_lookedAtVoxel.valid &&
+        !ImGui::GetIO().WantCaptureMouse) {
+        if (event.button.button == SDL_BUTTON_RIGHT &&
+            m_lookedAtVoxel.hasPlacementTarget &&
+            m_placeVoxel) {
+            m_placeVoxel({
+                m_lookedAtVoxel.placementCoord.x,
+                m_lookedAtVoxel.placementCoord.y,
+                m_lookedAtVoxel.placementCoord.z,
+            });
+        } else if (event.button.button == SDL_BUTTON_LEFT && m_removeVoxel) {
+            m_removeVoxel({
+                m_lookedAtVoxel.coord.x,
+                m_lookedAtVoxel.coord.y,
+                m_lookedAtVoxel.coord.z,
+            });
+        }
     }
 }
 
@@ -552,6 +798,9 @@ void WorldSceneRenderer::beginFrame()
         return;
     }
 
+    rebuildFrameChunkLookup();
+    updateLookedAtVoxelState();
+
     ImGui::SetNextWindowSize(ImVec2(360.0F, 0.0F), ImGuiCond_FirstUseEver);
     ImGui::Begin("World Scene");
     ImGui::TextUnformatted("Scene module");
@@ -574,6 +823,32 @@ void WorldSceneRenderer::beginFrame()
 
     float generationDistanceChunks =
         m_renderStateSnapshot.worldRenderSettings.chunkGenerationDistanceChunks;
+    bool infiniteChunkStreamingEnabled =
+        m_renderStateSnapshot.worldRenderSettings.infiniteChunkStreamingEnabled;
+    int fixedChunkGridSize = m_renderStateSnapshot.worldRenderSettings.fixedChunkGridSize;
+
+    if (ImGui::Checkbox("Infinite Chunk Streaming", &infiniteChunkStreamingEnabled)) {
+        m_renderStateStore->setInfiniteChunkStreamingEnabled(infiniteChunkStreamingEnabled);
+        m_renderStateSnapshot.worldRenderSettings.infiniteChunkStreamingEnabled =
+            infiniteChunkStreamingEnabled;
+    }
+
+    if (!infiniteChunkStreamingEnabled) {
+        if (ImGui::SliderInt("Fixed Chunk Grid Size", &fixedChunkGridSize, 1, 17)) {
+            if ((fixedChunkGridSize % 2) == 0) {
+                ++fixedChunkGridSize;
+            }
+
+            m_renderStateStore->setFixedChunkGridSize(fixedChunkGridSize);
+            m_renderStateSnapshot.worldRenderSettings.fixedChunkGridSize = fixedChunkGridSize;
+        }
+        ImGui::Text(
+            "Static world footprint: %d x %d chunks",
+            m_renderStateSnapshot.worldRenderSettings.fixedChunkGridSize,
+            m_renderStateSnapshot.worldRenderSettings.fixedChunkGridSize);
+    }
+
+    ImGui::BeginDisabled(!infiniteChunkStreamingEnabled);
     if (ImGui::SliderFloat(
             "Chunk Generation Distance (chunks)",
             &generationDistanceChunks,
@@ -584,19 +859,151 @@ void WorldSceneRenderer::beginFrame()
         m_renderStateSnapshot.worldRenderSettings.chunkGenerationDistanceChunks =
             generationDistanceChunks;
     }
+    ImGui::EndDisabled();
 
-    ImGui::Text(
-        "Approx generation radius: %.0f m",
-        m_renderStateSnapshot.worldRenderSettings.chunkGenerationDistanceChunks * 32.0F);
+    if (infiniteChunkStreamingEnabled) {
+        ImGui::Text(
+            "Approx generation radius: %.0f m",
+            m_renderStateSnapshot.worldRenderSettings.chunkGenerationDistanceChunks * 32.0F);
+    } else {
+        ImGui::TextUnformatted(
+            "Static mode anchors the chunk grid to the first streamed camera chunk.");
+    }
     ImGui::Text(
         "Chunk Wireframe: %s (F4)",
         m_chunkWireframeEnabled ? "On" : "Off");
+    if (m_lookedAtVoxel.valid) {
+        ImGui::Text(
+            "Looked-at voxel: (%d, %d, %d)",
+            m_lookedAtVoxel.coord.x,
+            m_lookedAtVoxel.coord.y,
+            m_lookedAtVoxel.coord.z);
+        ImGui::Text("Voxel material: %s", voxelMaterialLabel(m_lookedAtVoxel.material));
+        if (m_lookedAtVoxel.hasPlacementTarget) {
+            ImGui::Text(
+                "Placement voxel: (%d, %d, %d)",
+                m_lookedAtVoxel.placementCoord.x,
+                m_lookedAtVoxel.placementCoord.y,
+                m_lookedAtVoxel.placementCoord.z);
+        }
+        ImGui::TextUnformatted("Left Click: remove selected voxel");
+        ImGui::TextUnformatted("Right Click: place grass on adjacent face");
+    } else {
+        ImGui::TextUnformatted("Looked-at voxel: none");
+    }
     ImGui::TextWrapped(
-        "Chunk generation distance controls how far terrain stays resident and gets streamed from cache or generated around the camera.");
+        infiniteChunkStreamingEnabled
+            ? "Chunk generation distance controls how far terrain stays resident and gets streamed from cache or generated around the camera."
+            : "Fixed chunk grid mode disables infinite streaming and keeps a static world footprint for testing and prototyping.");
     ImGui::End();
 
+    drawCenterReticle();
     drawChunkWireframeOverlay();
+    drawLookedAtVoxelOverlay();
     drawLightGizmoOverlay();
+}
+
+void WorldSceneRenderer::rebuildFrameChunkLookup()
+{
+    m_frameChunkLookup.clear();
+    m_frameChunkLookup.reserve(m_renderStateSnapshot.world.chunks.size());
+    for (const WorldChunkRenderData& chunk : m_renderStateSnapshot.world.chunks) {
+        m_frameChunkLookup.emplace(makeChunkKey(chunk.coord), &chunk);
+    }
+}
+
+void WorldSceneRenderer::updateLookedAtVoxelState()
+{
+    m_lookedAtVoxel = LookedAtVoxelState{};
+
+    if (m_frameChunkLookup.empty()) {
+        return;
+    }
+
+    const CameraBasis cameraBasis = buildCameraBasis(m_renderStateSnapshot.camera);
+    ChunkCoord hitVoxel{};
+    ChunkCoord placementVoxel{};
+    VoxelMaterialId hitMaterial = VoxelMaterialId::Air;
+    if (!raycastSolidVoxel(
+            m_frameChunkLookup,
+            Ray3{.origin = cameraBasis.position, .direction = cameraBasis.forward},
+            kLookedAtVoxelMaxDistanceMeters,
+            hitVoxel,
+            hitMaterial,
+            &placementVoxel)) {
+        return;
+    }
+
+    m_lookedAtVoxel.valid = true;
+    m_lookedAtVoxel.hasPlacementTarget = !isVoxelSolid(m_frameChunkLookup, placementVoxel);
+    m_lookedAtVoxel.coord = hitVoxel;
+    m_lookedAtVoxel.placementCoord = placementVoxel;
+    m_lookedAtVoxel.material = hitMaterial;
+}
+
+void WorldSceneRenderer::drawCenterReticle()
+{
+    if (m_context == nullptr) {
+        return;
+    }
+
+    const VkExtent2D swapchainExtent = m_context->getSwapchainExtent();
+    if (swapchainExtent.width == 0 || swapchainExtent.height == 0) {
+        return;
+    }
+
+    const ImVec2 center(
+        static_cast<float>(swapchainExtent.width) * 0.5F,
+        static_cast<float>(swapchainExtent.height) * 0.5F);
+    constexpr float kReticleHalfExtentPixels = 5.0F;
+    constexpr float kReticleGapPixels = 2.0F;
+    ImDrawList* drawList = ImGui::GetForegroundDrawList();
+    const ImU32 outlineColor = IM_COL32(16, 18, 20, 220);
+    const ImU32 reticleColor = m_lookedAtVoxel.valid
+        ? IM_COL32(255, 224, 96, 230)
+        : IM_COL32(255, 255, 255, 180);
+
+    drawList->AddLine(
+        ImVec2(center.x - kReticleHalfExtentPixels, center.y),
+        ImVec2(center.x - kReticleGapPixels, center.y),
+        outlineColor,
+        3.0F);
+    drawList->AddLine(
+        ImVec2(center.x + kReticleGapPixels, center.y),
+        ImVec2(center.x + kReticleHalfExtentPixels, center.y),
+        outlineColor,
+        3.0F);
+    drawList->AddLine(
+        ImVec2(center.x, center.y - kReticleHalfExtentPixels),
+        ImVec2(center.x, center.y - kReticleGapPixels),
+        outlineColor,
+        3.0F);
+    drawList->AddLine(
+        ImVec2(center.x, center.y + kReticleGapPixels),
+        ImVec2(center.x, center.y + kReticleHalfExtentPixels),
+        outlineColor,
+        3.0F);
+
+    drawList->AddLine(
+        ImVec2(center.x - kReticleHalfExtentPixels, center.y),
+        ImVec2(center.x - kReticleGapPixels, center.y),
+        reticleColor,
+        1.5F);
+    drawList->AddLine(
+        ImVec2(center.x + kReticleGapPixels, center.y),
+        ImVec2(center.x + kReticleHalfExtentPixels, center.y),
+        reticleColor,
+        1.5F);
+    drawList->AddLine(
+        ImVec2(center.x, center.y - kReticleHalfExtentPixels),
+        ImVec2(center.x, center.y - kReticleGapPixels),
+        reticleColor,
+        1.5F);
+    drawList->AddLine(
+        ImVec2(center.x, center.y + kReticleGapPixels),
+        ImVec2(center.x, center.y + kReticleHalfExtentPixels),
+        reticleColor,
+        1.5F);
 }
 
 void WorldSceneRenderer::clearActiveLightDrag() noexcept
@@ -967,6 +1374,118 @@ void WorldSceneRenderer::drawChunkWireframeOverlay()
         }
 
         break;
+    }
+}
+
+void WorldSceneRenderer::drawLookedAtVoxelOverlay()
+{
+    if (m_context == nullptr) {
+        return;
+    }
+
+    const VkExtent2D swapchainExtent = m_context->getSwapchainExtent();
+    if (swapchainExtent.width == 0 || swapchainExtent.height == 0) {
+        return;
+    }
+
+    const ImVec2 displaySize{
+        static_cast<float>(swapchainExtent.width),
+        static_cast<float>(swapchainExtent.height),
+    };
+    const float aspectRatio = std::max(
+        m_renderStateSnapshot.camera.projection.aspectRatio,
+        kMinProjectionAspectRatio);
+    const float verticalFovDegrees = std::max(
+        m_renderStateSnapshot.camera.projection.verticalFovDegrees,
+        kMinProjectionVerticalFovDegrees);
+    const float nearPlane = std::max(
+        m_renderStateSnapshot.camera.projection.nearClipDistance,
+        kMinProjectionNearPlane);
+    const float tanHalfFov = std::tan(verticalFovDegrees * 0.5F * kPi / 180.0F);
+    const CameraBasis cameraBasis = buildCameraBasis(m_renderStateSnapshot.camera);
+
+    if (m_frameChunkLookup.empty()) {
+        return;
+    }
+
+    if (!m_lookedAtVoxel.valid) {
+        return;
+    }
+
+    const Vec3 voxelMin{
+        static_cast<float>(m_lookedAtVoxel.coord.x),
+        static_cast<float>(m_lookedAtVoxel.coord.y),
+        static_cast<float>(m_lookedAtVoxel.coord.z),
+    };
+    const Vec3 voxelMax = add(voxelMin, Vec3{1.0F, 1.0F, 1.0F});
+    const std::array<Vec3, 8> corners{{
+        {voxelMin.x, voxelMin.y, voxelMin.z},
+        {voxelMax.x, voxelMin.y, voxelMin.z},
+        {voxelMin.x, voxelMax.y, voxelMin.z},
+        {voxelMax.x, voxelMax.y, voxelMin.z},
+        {voxelMin.x, voxelMin.y, voxelMax.z},
+        {voxelMax.x, voxelMin.y, voxelMax.z},
+        {voxelMin.x, voxelMax.y, voxelMax.z},
+        {voxelMax.x, voxelMax.y, voxelMax.z},
+    }};
+    constexpr std::array<std::array<int, 2>, 12> edges{{
+        {0, 1}, {1, 3}, {3, 2}, {2, 0},
+        {4, 5}, {5, 7}, {7, 6}, {6, 4},
+        {0, 4}, {1, 5}, {2, 6}, {3, 7},
+    }};
+    struct FaceDefinition {
+        Vec3 normal;
+        ChunkCoord neighborOffset;
+        Vec3 centerOffset;
+        std::array<int, 4> edgeIndices;
+    };
+    constexpr std::array<FaceDefinition, 6> faces{{
+        FaceDefinition{Vec3{-1.0F, 0.0F, 0.0F}, ChunkCoord{.x = -1, .y = 0, .z = 0}, Vec3{0.0F, 0.5F, 0.5F}, {3, 10, 7, 8}},
+        FaceDefinition{Vec3{1.0F, 0.0F, 0.0F}, ChunkCoord{.x = 1, .y = 0, .z = 0}, Vec3{1.0F, 0.5F, 0.5F}, {1, 11, 5, 9}},
+        FaceDefinition{Vec3{0.0F, -1.0F, 0.0F}, ChunkCoord{.x = 0, .y = -1, .z = 0}, Vec3{0.5F, 0.0F, 0.5F}, {0, 9, 4, 8}},
+        FaceDefinition{Vec3{0.0F, 1.0F, 0.0F}, ChunkCoord{.x = 0, .y = 1, .z = 0}, Vec3{0.5F, 1.0F, 0.5F}, {2, 11, 6, 10}},
+        FaceDefinition{Vec3{0.0F, 0.0F, -1.0F}, ChunkCoord{.x = 0, .y = 0, .z = -1}, Vec3{0.5F, 0.5F, 0.0F}, {0, 1, 2, 3}},
+        FaceDefinition{Vec3{0.0F, 0.0F, 1.0F}, ChunkCoord{.x = 0, .y = 0, .z = 1}, Vec3{0.5F, 0.5F, 1.0F}, {4, 5, 6, 7}},
+    }};
+
+    std::array<bool, 12> visibleEdges{};
+    for (const FaceDefinition& face : faces) {
+        const ChunkCoord neighborCoord{
+            .x = m_lookedAtVoxel.coord.x + face.neighborOffset.x,
+            .y = m_lookedAtVoxel.coord.y + face.neighborOffset.y,
+            .z = m_lookedAtVoxel.coord.z + face.neighborOffset.z,
+        };
+        if (isVoxelSolid(m_frameChunkLookup, neighborCoord)) {
+            continue;
+        }
+
+        const Vec3 faceCenter = add(voxelMin, face.centerOffset);
+        if (dot(face.normal, subtract(cameraBasis.position, faceCenter)) <= 0.0F) {
+            continue;
+        }
+
+        for (int edgeIndex : face.edgeIndices) {
+            visibleEdges[static_cast<std::size_t>(edgeIndex)] = true;
+        }
+    }
+
+    ImDrawList* drawList = ImGui::GetBackgroundDrawList();
+    for (std::size_t edgeIndex = 0; edgeIndex < edges.size(); ++edgeIndex) {
+        if (!visibleEdges[edgeIndex]) {
+            continue;
+        }
+
+        (void)drawWorldLine(
+            drawList,
+            cameraBasis,
+            corners[edges[edgeIndex][0]],
+            corners[edges[edgeIndex][1]],
+            nearPlane,
+            tanHalfFov,
+            aspectRatio,
+            displaySize,
+            IM_COL32(255, 224, 96, 255),
+            2.0F);
     }
 }
 

@@ -1977,6 +1977,23 @@ bool PathTracerRenderer::updateAtmosphereData(FrameResources& frameResources)
         m_settings.atmosphereOzoneCoefficient,
         m_settings.atmosphereDensityScale,
     };
+    atmosphere.waterParameters = {
+        m_settings.waterSurfaceRoughness,
+        m_settings.waterDiffuseWeight,
+        m_settings.waterRefractiveIndex,
+        static_cast<float>(m_settings.waterMaxSpecularEvents),
+    };
+    atmosphere.waterAbsorption = packVec4(
+        m_settings.waterAbsorptionCoefficients,
+        m_settings.waterAbsorptionScale);
+    atmosphere.waterReflectionTint = packVec4(m_settings.waterReflectionTint, 0.0F);
+    atmosphere.waterTransmissionTint = packVec4(m_settings.waterTransmissionTint, 0.0F);
+    atmosphere.waterLightingParameters = {
+        m_settings.waterUnderwaterLightBoost,
+        m_settings.waterCausticStrength,
+        m_settings.waterCausticScale,
+        m_settings.waterCausticSharpness,
+    };
     atmosphere.betaRayleigh = packVec4(m_settings.atmosphereBetaRayleigh, 0.0F);
     atmosphere.betaMie = packVec4(m_settings.atmosphereBetaMie, 0.0F);
     atmosphere.betaOzone = packVec4(m_settings.atmosphereBetaOzone, 0.0F);

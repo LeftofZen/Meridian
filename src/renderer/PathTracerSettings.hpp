@@ -23,6 +23,18 @@ struct PathTracerSettings {
     float denoiserDepthPhi{1.0F};
     float denoiserDifferenceGain{8.0F};
     int denoiserDebugView{kDenoiserDebugViewFiltered};
+    float waterSurfaceRoughness{0.08F};
+    float waterDiffuseWeight{0.06F};
+    float waterRefractiveIndex{1.333F};
+    float waterAbsorptionScale{0.25F};
+    int waterMaxSpecularEvents{2};
+    std::array<float, 3> waterAbsorptionCoefficients{0.12F, 0.045F, 0.02F};
+    std::array<float, 3> waterReflectionTint{1.0F, 1.0F, 1.0F};
+    std::array<float, 3> waterTransmissionTint{1.0F, 1.0F, 1.0F};
+    float waterUnderwaterLightBoost{1.25F};
+    float waterCausticStrength{0.6F};
+    float waterCausticScale{0.18F};
+    float waterCausticSharpness{6.0F};
     bool atmosphereEnabled{true};
     int atmosphereViewSampleCount{32};
     int atmosphereLightSampleCount{4};
@@ -58,6 +70,24 @@ struct PathTracerSettings {
         denoiserDepthPhi = std::clamp(denoiserDepthPhi, 0.05F, 8.0F);
         denoiserDifferenceGain = std::clamp(denoiserDifferenceGain, 1.0F, 32.0F);
         denoiserDebugView = std::clamp(denoiserDebugView, 0, 3);
+        waterSurfaceRoughness = std::clamp(waterSurfaceRoughness, 0.0F, 1.0F);
+        waterDiffuseWeight = std::clamp(waterDiffuseWeight, 0.0F, 1.0F);
+        waterRefractiveIndex = std::clamp(waterRefractiveIndex, 1.0F, 2.5F);
+        waterAbsorptionScale = std::clamp(waterAbsorptionScale, 0.0F, 4.0F);
+        waterMaxSpecularEvents = std::clamp(waterMaxSpecularEvents, 1, 2);
+        for (float& component : waterAbsorptionCoefficients) {
+            component = std::clamp(component, 0.0F, 4.0F);
+        }
+        for (float& component : waterReflectionTint) {
+            component = std::clamp(component, 0.0F, 4.0F);
+        }
+        for (float& component : waterTransmissionTint) {
+            component = std::clamp(component, 0.0F, 4.0F);
+        }
+        waterUnderwaterLightBoost = std::clamp(waterUnderwaterLightBoost, 0.0F, 8.0F);
+        waterCausticStrength = std::clamp(waterCausticStrength, 0.0F, 4.0F);
+        waterCausticScale = std::clamp(waterCausticScale, 0.0F, 2.0F);
+        waterCausticSharpness = std::clamp(waterCausticSharpness, 1.0F, 32.0F);
         atmosphereViewSampleCount = std::clamp(atmosphereViewSampleCount, 4, 64);
         atmosphereLightSampleCount = std::clamp(atmosphereLightSampleCount, 1, 16);
         atmosphereEarthRadiusMeters = std::clamp(atmosphereEarthRadiusMeters, 100000.0F, 10000000.0F);

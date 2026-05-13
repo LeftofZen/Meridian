@@ -307,6 +307,9 @@ bool Engine::init()
     if (m_freeCameraController) {
         const CameraRenderState cameraState =
             buildCameraRenderState(*m_freeCameraController, m_vulkan.get());
+        m_world->setInfiniteChunkStreamingEnabled(
+            m_renderStateStore.infiniteChunkStreamingEnabled());
+        m_world->setFixedChunkGridSize(m_renderStateStore.fixedChunkGridSize());
         m_world->setChunkGenerationDistanceChunks(
             m_renderStateStore.worldChunkGenerationDistanceChunks());
         m_world->setStreamingCamera(cameraState);
@@ -324,6 +327,16 @@ bool Engine::init()
     m_debugOverlay->setTerrainHeightmapTilesCallback([this]() {
         return m_world ? m_world->terrainHeightmapTiles() :
                          std::vector<std::shared_ptr<const TerrainHeightmapTile>>{};
+    });
+    m_worldSceneRenderer->setRemoveVoxelCallback([this](std::array<int, 3> voxelCoord) {
+        if (m_world) {
+            m_world->requestRemoveVoxel(voxelCoord);
+        }
+    });
+    m_worldSceneRenderer->setPlaceVoxelCallback([this](std::array<int, 3> voxelCoord) {
+        if (m_world) {
+            m_world->requestPlaceVoxel(voxelCoord, VoxelMaterialId::Grass);
+        }
     });
     MRD_INFO("[OK] World");
 
@@ -373,6 +386,9 @@ void Engine::run()
                     if (system == m_freeCameraController.get() && m_world != nullptr) {
                         const CameraRenderState cameraState =
                             buildCameraRenderState(*m_freeCameraController, m_vulkan.get());
+                        m_world->setInfiniteChunkStreamingEnabled(
+                            m_renderStateStore.infiniteChunkStreamingEnabled());
+                        m_world->setFixedChunkGridSize(m_renderStateStore.fixedChunkGridSize());
                         m_world->setChunkGenerationDistanceChunks(
                             m_renderStateStore.worldChunkGenerationDistanceChunks());
                         m_world->setStreamingCamera(cameraState);
@@ -392,11 +408,13 @@ void Engine::run()
         if (m_world) {
             const std::uint64_t worldRenderRevision = m_world->getRenderRevision();
             if (worldRenderRevision != m_cachedWorldRenderRevision) {
+                std::vector<WorldChunkDebugData> chunkDebugData = m_world->buildChunkDebugData();
                 m_renderStateStore.updateWorldStats(
                     m_world->getResidentChunkCount(),
                     m_world->getInFlightChunkCount(),
                     m_world->getPendingChunkCount(),
                     worldRenderRevision,
+                    std::move(chunkDebugData),
                     m_world->buildRenderData());
                 m_cachedWorldRenderRevision = worldRenderRevision;
             } else {
